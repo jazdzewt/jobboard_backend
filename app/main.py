@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.routes import (
@@ -12,8 +14,20 @@ from app.api.routes import (
     offers,
 )
 from app.config import settings
+from app.database import engine, init_db
 
-app = FastAPI(title="JobBoard backend API", debug=settings.debug)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Przy starcie tworzy brakujące tabele, przy zamknięciu zwalnia pulę połączeń."""
+    await init_db()
+
+    yield
+
+    await engine.dispose()
+
+
+app = FastAPI(title="JobBoard backend API", lifespan=lifespan, debug=settings.debug)
 
 app.include_router(health.router, prefix="/api/health", tags=["Health"])
 app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])

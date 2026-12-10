@@ -6,5 +6,7 @@ class Settings(BaseSettings):
 
     debug: bool = False
 
+    database_url: str
 
-settings = Settings()
+
+settings = Settings()  # pyrefly: ignore[missing-argument]
