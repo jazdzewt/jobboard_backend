@@ -1,0 +1,45 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix, --select, I]
+      - id: ruff-format
+
+  # pre-commit-hooks .exe launchers are blocked by Windows Smart App Control,
+  # so run them via python -m
+  - repo: local
+    hooks:
+      - id: trailing-whitespace
+        name: trim trailing whitespace
+        entry: python -m pre_commit_hooks.trailing_whitespace_fixer
+        language: python
+        types: [text]
+        additional_dependencies: [pre-commit-hooks==6.0.0]
+      - id: end-of-file-fixer
+        name: fix end of files
+        entry: python -m pre_commit_hooks.end_of_file_fixer
+        language: python
+        types: [text]
+        additional_dependencies: [pre-commit-hooks==6.0.0]
+      - id: check-added-large-files
+        name: check for added large files
+        entry: python -m pre_commit_hooks.check_added_large_files
+        language: python
+        stages: [pre-commit, pre-push, manual]
+        additional_dependencies: [pre-commit-hooks==6.0.0]
+      - id: check-yaml
+        name: check yaml
+        entry: python -m pre_commit_hooks.check_yaml
+        language: python
+        types: [yaml]
+        additional_dependencies: [pre-commit-hooks==6.0.0]
+      # Pyrefly potrzebuje zależności projektu, więc działa w venv projektu
+      # (language: system, pyrefly z requirements-dev.txt), a nie w osobnym
+      # środowisku pre-commit. Sprawdza cały projekt, bo typy zależą od innych plików.
+      - id: pyrefly
+        name: pyrefly type check
+        entry: python -m pyrefly check
+        language: system
+        types: [python]
+        pass_filenames: false

@@ -1,2 +1,7 @@
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = [".venv"]
+
 [tool.pyrefly]
 project-excludes = [".venv"]
