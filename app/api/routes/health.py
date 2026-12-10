@@ -9,7 +9,7 @@ from app.database import engine
 
 router = APIRouter()
 
-TIMEOUT = 5
+_TIMEOUT = 5
 
 
 async def _check_database():
@@ -25,7 +25,7 @@ async def _run_check(check) -> str:
         ``"ok"``, ``"timeout"`` albo ``"error: <opis>"``.
     """
     try:
-        await asyncio.wait_for(check, timeout=TIMEOUT)
+        await asyncio.wait_for(check, timeout=_TIMEOUT)
         return "ok"
     except asyncio.TimeoutError:
         return "timeout"
