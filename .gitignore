@@ -1,0 +1,38 @@
+# Zmienne środowiskowe
+.env
+.env.*
+!.env.example
+
+# Środowiska wirtualne
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Testy i narzędzia
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# IDE i narzędzia lokalne
+.idea/
+.vscode/
+.claude/
+.mcp.json
+
+# System
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logi
+*.log
+logs/
