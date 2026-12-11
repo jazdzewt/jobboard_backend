@@ -3,4 +3,5 @@ pre-commit>=4.7
 pytest>=9.2
 pytest-asyncio>=1.5
 httpx>=0.29
+fakeredis>=2.30
 pyrefly>=1.5

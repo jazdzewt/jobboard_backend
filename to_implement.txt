@@ -72,6 +72,43 @@ Proponowane połączenie:
 - zgodność domeny jako podpowiedź dla admina.
 
 
+4. Logowanie: gdzie frontend trzyma token
+-----------------------------------------
+- Nagłówek "Authorization: Bearer ..." jest najprostszy i tak działa Swagger.
+  Token trzymany w JS jest jednak podatny na kradzież przez XSS.
+- Ciasteczko httpOnly jest bezpieczniejsze, ale wymaga ochrony CSRF
+  i ustawienia CORS z credentials.
+- Propozycja: obsłużyć oba sposoby; backend czyta token z ciasteczka albo z nagłówka.
+
+
+5. Logowanie: refresh tokeny
+----------------------------
+- Bez nich: krótki token i ponowne logowanie po wygaśnięciu. Mniej kodu.
+- Z nimi: tabela refresh_tokens (hash tokenu, data wygaśnięcia, unieważnienie),
+  rotacja przy każdym odświeżeniu oraz endpointy:
+  - POST /api/auth/refresh
+  - POST /api/auth/logout
+  Lepsze dla użytkownika, ale to mniej więcej drugie tyle pracy.
+
+
+6. Rate limiter: dalsze kroki
+----------------------------
+Jest: app/rate_limit.py, limit na IP z licznikami w Redisie (stałe okno,
+INCR + EXPIRE NX, IP jako HMAC), podpięty pod rejestrację
+(10 żądań / godzinę z jednego IP, wspólnie dla kandydata i pracodawcy).
+Gdy Redis nie działa: żądania przechodzą bez limitu (błąd w logach).
+
+- Logowanie: limiter na IP + osobny limit na e-mail (np. 5 nieudanych prób
+  na 15 min). Sam limit na IP nie chroni przed zgadywaniem hasła z wielu IP.
+- IPv6: liczyć po prefiksie /64 zamiast pełnego adresu (klient zwykle dostaje
+  całą pulę /64 i może zmieniać adres, omijając limit).
+- Gdy Redis nie działa, każde chronione żądanie czeka ~1 s (redis_timeout).
+  Jeśli to przeszkadza: zapamiętać awarię i przez np. 30 s nie pytać Redisa.
+- Za reverse proxy: uvicorn z --proxy-headers --forwarded-allow-ips=<proxy>,
+  inaczej wszyscy dzielą jeden limit (adres proxy).
+- Ewentualnie limity przenieść do config.py, żeby dało się je zmieniać z .env.
+
+
 Źródła
 ------
 - API Wykazu podatników VAT: https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat.

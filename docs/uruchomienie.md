@@ -6,14 +6,17 @@ Polecenia są podane dla Windows (PowerShell). Na Linuksie i macOS zamiast
 ## 1. Wymagania
 
 - **Python 3.14**: na tę wersję jest ustawiony projekt (`target-version` w `pyproject.toml`).
-- **Docker Desktop**: PostgreSQL i antywirus ClamAV (`docker-compose.yml`).
+- **Docker Desktop**: PostgreSQL, antywirus ClamAV i Redis (`docker-compose.yml`).
 
   | Kontener                  | Obraz                  | Port na hoście | Zmienna w `.env` |
   |---------------------------|------------------------|----------------|------------------|
   | `jobboard_backend_db`     | `postgres:16`          | `5433`         | `POSTGRES_PORT`  |
   | `jobboard_backend_clamav` | `clamav/clamav:stable` | `3310`         | `CLAMAV_PORT`    |
+  | `jobboard_backend_redis`  | `redis:7-alpine`       | `6380`         | `REDIS_PORT`     |
 
   Baza stoi na porcie `5433`, bo `5432` zajmuje baza modułu `jobboard`.
+  Z tego samego powodu Redis stoi na `6380` (`6379` zajmuje Redis modułu `jobboard`).
+  Redis trzyma tylko liczniki limitera żądań i nic nie zapisuje na dysk.
   ClamAV potrzebuje około 1,5–3 GB RAM. Przy niskim limicie pamięci w Docker Desktop
   kontener może się restartować.
 
@@ -35,7 +38,10 @@ Potem uzupełnij `.env`:
 - `DATABASE_URL`: zamień `<...>` na wartości z `.env`, np.
   `postgresql+asyncpg://jobboard_backend:<hasło>@localhost:5433/jobboard_backend_db`.
   Ta zmienna nie ma wartości domyślnej, więc bez niej aplikacja ani testy nie wystartują.
-- `CLAMAV_*`: wartości z `.env.example` pasują do kontenera z `docker-compose.yml`.
+- `CLAMAV_*`, `REDIS_*`: wartości z `.env.example` pasują do kontenerów z `docker-compose.yml`.
+- `RATE_LIMIT_SECRET`: losowy klucz, którym limiter hashuje adresy IP w Redisie.
+  Wygeneruj go poleceniem z komentarza w `.env.example`. Nie ma wartości domyślnej,
+  więc bez niego aplikacja ani testy nie wystartują.
 
 **Linie, których nie uzupełniasz, usuń**: pusta wartość (np. `CLAMAV_PORT=`) nadpisuje
 wartość domyślną z `app/config.py` pustym napisem.
@@ -72,11 +78,12 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 | http://127.0.0.1:8000/api/health    | Stan bazy i ClamAV                                    |
 | `localhost:5433`                    | PostgreSQL (dane logowania z `.env`)                  |
 | `localhost:3310`                    | clamd (ClamAV) po TCP                                 |
+| `localhost:6380`                    | Redis (liczniki limitera żądań)                       |
 
-`/api/health` zwraca `200`, gdy baza i ClamAV odpowiadają, a `503`, gdy któreś nie:
+`/api/health` zwraca `200`, gdy baza, ClamAV i Redis odpowiadają, a `503`, gdy któreś nie:
 
 ```json
-{ "status": "ok", "checks": { "database": "ok", "clamav": "ok" } }
+{ "status": "ok", "checks": { "database": "ok", "clamav": "ok", "redis": "ok" } }
 ```
 
 ## 5. Testy
@@ -93,9 +100,11 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
   podmienione na fałszywe, więc kontenery nie są potrzebne.
 - `tests/test_antivirus.py` testuje klienta ClamAV (`app/antivirus.py`) na atrapie
   serwera clamd uruchamianej w teście. Prawdziwego ClamAV nie potrzebuje.
-- Żaden test nie łączy się z bazą ani z prawdziwym ClamAV. Zielone testy nie sprawdzają
+- Redis jest w testach podmieniany na `fakeredis` (fixture `fake_redis` w `tests/conftest.py`),
+  osobny i pusty dla każdego testu.
+- Żaden test nie łączy się z bazą, prawdziwym ClamAV ani prawdziwym Redisem. Zielone testy nie sprawdzają
   więc połączenia z kontenerami. To sprawdzisz przez `/api/health` przy działającym API.
-- Testy importują konfigurację, więc `DATABASE_URL` musi być ustawione (w `.env` albo
+- Testy importują konfigurację, więc `DATABASE_URL` i `RATE_LIMIT_SECRET` muszą być ustawione (w `.env` albo
   w zmiennej środowiskowej), choć baza nie musi działać.
 
 ## 6. Zatrzymanie
@@ -116,12 +125,14 @@ docker compose down -v     # usuwa też wolumeny: baza od zera, ClamAV pobierze 
 | `ValidationError` z `database_url` przy starcie | Brak `DATABASE_URL` w `.env`. |
 | Błąd połączenia z bazą przy starcie API | Kontener `db` nie działa (`docker compose ps`) albo `DATABASE_URL` ma zły port, hasło lub nazwę bazy. |
 | `password authentication failed` | Hasło w `.env` zmieniono po pierwszym starcie bazy. Przywróć stare albo `docker compose down -v` (usuwa dane). |
+| `/api/health` pokazuje błąd `redis` | Kontener `redis` nie działa (`docker compose ps`) albo `REDIS_URL` ma zły port. Aplikacja działa dalej, ale **bez limitów żądań**, a każde chronione żądanie czeka około 1 s na timeout. |
 | `/api/health` pokazuje błąd `clamav` | ClamAV jeszcze pobiera sygnatury (poczekaj na `healthy`) albo kontener się restartuje przez brak pamięci (`docker compose logs clamav`). |
-| Port 5433, 3310 lub 8000 zajęty | Inny proces już go używa. Zatrzymaj go albo zmień `POSTGRES_PORT` / `CLAMAV_PORT` w `.env` (i `DATABASE_URL`). |
+| Port 5433, 3310, 6380 lub 8000 zajęty | Inny proces już go używa. Zatrzymaj go albo zmień `POSTGRES_PORT` / `CLAMAV_PORT` / `REDIS_PORT` w `.env` (i `DATABASE_URL` / `REDIS_URL`). |
 
 ### Przy testach
 
 | Objaw | Przyczyna i rozwiązanie |
 |-------|-------------------------|
 | `ValidationError` z `database_url` | Brak `.env` albo `DATABASE_URL` w nim. Wystarczy dowolny poprawny adres, baza nie musi działać. |
+| `ValidationError` z `rate_limit_secret` | Brak `RATE_LIMIT_SECRET` w `.env`. Wygeneruj go (zob. punkt 2). |
 | `test_connection_refused_raises` trwa około 2 s | Tak działa Windows przy odrzuconym połączeniu. To nie błąd. |

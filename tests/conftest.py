@@ -1,15 +1,28 @@
-"""Wspólne fixture'y testów: atrapa sesji bazy danych podpinana pod ``get_db``."""
+"""Wspólne fixture'y testów: atrapy sesji bazy danych i Redisa podpinane pod zależności."""
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
+from fakeredis import FakeAsyncRedis
 
 from app.database import get_db
+from app.dependencies import get_redis
 from app.main import app
 from app.models.domain import CompanyEntity, UserEntity
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def fake_redis() -> AsyncIterator[FakeAsyncRedis]:
+    """Pusta atrapa Redisa dla każdego testu, więc limity nie przechodzą między testami."""
+    redis = FakeAsyncRedis()
+    app.dependency_overrides[get_redis] = lambda: redis
+    yield redis
+    app.dependency_overrides.pop(get_redis, None)
+    await redis.aclose()
 
 
 def _fake_session(email_taken: bool) -> MagicMock:
@@ -19,11 +32,12 @@ def _fake_session(email_taken: bool) -> MagicMock:
     session.commit = AsyncMock()
     session.rollback = AsyncMock()
 
-    async def refresh(entity):
-        if isinstance(entity, (UserEntity, CompanyEntity)) and entity.id is None:
-            entity.id = uuid4()
-        if isinstance(entity, UserEntity) and entity.created_at is None:
-            entity.created_at = datetime.now(UTC)
+    async def refresh(entity: object) -> None:
+        # Bez bazy te pola są po ``commit`` puste (w modelu są typowane jako niepuste).
+        if isinstance(entity, (UserEntity, CompanyEntity)):
+            entity.id = entity.id or uuid4()
+        if isinstance(entity, UserEntity):
+            entity.created_at = entity.created_at or datetime.now(UTC)
 
     session.refresh = AsyncMock(side_effect=refresh)
     return session
@@ -32,7 +46,7 @@ def _fake_session(email_taken: bool) -> MagicMock:
 def _override_db(session: MagicMock) -> Iterator[MagicMock]:
     app.dependency_overrides[get_db] = lambda: session
     yield session
-    app.dependency_overrides.clear()
+    app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.fixture

@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redis.asyncio import Redis
 
 from app.api.routes import (
     accounts,
@@ -20,11 +21,23 @@ from app.database import engine, init_db
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Przy starcie tworzy brakujące tabele, przy zamknięciu zwalnia pulę połączeń."""
+    """Zarządza cyklem życia aplikacji.
+
+    Przy starcie tworzy brakujące tabele i klienta Redisa (liczniki limitera żądań).
+    Przy zamknięciu zamyka klienta Redisa i pulę połączeń z bazą.
+    """
     await init_db()
+
+    # Krótki timeout: limiter nie może zawieszać żądań, gdy Redis nie odpowiada.
+    app.state.redis = Redis.from_url(
+        settings.redis_url,
+        socket_timeout=settings.redis_timeout,
+        socket_connect_timeout=settings.redis_timeout,
+    )
 
     yield
 
+    await app.state.redis.aclose()
     await engine.dispose()
 
 

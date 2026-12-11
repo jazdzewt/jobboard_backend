@@ -1,12 +1,14 @@
-"""Endpoint health-check sprawdzający połączenie z bazą danych i ClamAV."""
+"""Endpoint health-check sprawdzający połączenie z bazą danych, ClamAV i Redisem."""
 
 import asyncio
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
+from redis.asyncio import Redis
 from sqlalchemy import text
 
 from app import antivirus
 from app.database import engine
+from app.dependencies import get_redis
 
 router = APIRouter()
 
@@ -22,6 +24,11 @@ async def _check_database():
 async def _check_clamav():
     """Wysyła ``PING`` do clamd, by sprawdzić, czy antywirus odpowiada."""
     await antivirus.ping()
+
+
+async def _check_redis(redis: Redis):
+    """Wysyła ``PING`` do Redisa, w którym limiter żądań trzyma liczniki."""
+    await redis.ping()
 
 
 async def _run_check(check) -> str:
@@ -40,21 +47,23 @@ async def _run_check(check) -> str:
 
 
 @router.get("", summary="Stan aplikacji i usług zależnych")
-async def health(response: Response):
-    """Sprawdza równolegle połączenie z bazą danych i z ClamAV.
+async def health(response: Response, redis: Redis = Depends(get_redis)):
+    """Sprawdza równolegle połączenie z bazą danych, ClamAV i Redisem.
 
     Zwraca ogólny status (``ok``/``error``) i wynik każdego sprawdzenia. Gdy
     którekolwiek sprawdzenie nie przejdzie, kod odpowiedzi to 503, żeby
     monitoring i orkiestratory mogły reagować na sam kod HTTP.
     """
-    database, clamav = await asyncio.gather(
+    database_status, clamav_status, redis_status = await asyncio.gather(
         _run_check(_check_database()),
         _run_check(_check_clamav()),
+        _run_check(_check_redis(redis)),
     )
 
     checks = {
-        "database": database,
-        "clamav": clamav,
+        "database": database_status,
+        "clamav": clamav_status,
+        "redis": redis_status,
     }
 
     all_ok = all(result == "ok" for result in checks.values())

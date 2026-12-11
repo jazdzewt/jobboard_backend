@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +12,13 @@ class Settings(BaseSettings):
     clamav_host: str = "localhost"
     clamav_port: int = 3310
     clamav_timeout: float = 30
+
+    redis_url: str = "redis://localhost:6380/0"
+    redis_timeout: float = 1
+
+    # Klucz HMAC, którym hashowane są adresy IP w kluczach limitera w Redisie.
+    # Musi być taki sam we wszystkich instancjach, żeby liczyły wspólny limit.
+    rate_limit_secret: SecretStr
 
 
 settings = Settings()
