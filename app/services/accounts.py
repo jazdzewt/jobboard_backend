@@ -1,12 +1,12 @@
-"""Wspólna logika zakładania kont."""
+"""Wspólna logika zakładania i usuwania kont."""
 
 from fastapi import HTTPException
-from sqlalchemy import exists, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import UserEntity, UserRole
-from app.security import hash_password
+from app.security import hash_password, verify_and_update_password
 
 
 async def build_user(db: AsyncSession, email: str, password: str, role: UserRole) -> UserEntity:
@@ -42,3 +42,22 @@ async def commit_new_account(db: AsyncSession, *entities: object) -> None:
 
     for entity in entities:
         await db.refresh(entity)
+
+
+async def delete_account(db: AsyncSession, user: UserEntity, password: str) -> None:
+    """Usuwa konto zalogowanego użytkownika po potwierdzeniu hasłem.
+
+    Razem z kontem baza usuwa kaskadowo (``ON DELETE CASCADE``) jego profil kandydata
+    albo firmę (z ofertami i aplikacjami na nie), pliki CV (metadane) i aplikacje.
+    Usuwamy zapytaniem ``DELETE``, a nie ``db.delete(user)``, żeby ORM nie próbował
+    doczytywać powiązanych obiektów (w trybie asynchronicznym to błąd).
+
+    Raises:
+        HTTPException: 403, gdy hasło się nie zgadza (także dla kont bez hasła).
+    """
+    valid, _ = await verify_and_update_password(password, user.password_hash)
+    if not valid:
+        raise HTTPException(403, "Invalid password!")
+
+    await db.execute(delete(UserEntity).where(UserEntity.id == user.id))
+    await db.commit()

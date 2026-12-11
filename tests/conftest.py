@@ -12,7 +12,8 @@ from fakeredis import FakeAsyncRedis
 from app.database import get_db
 from app.dependencies import get_redis
 from app.main import app
-from app.models.domain import CompanyEntity, UserEntity
+from app.models.domain import CompanyEntity, UserEntity, UserRole
+from app.security import create_access_token
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -31,6 +32,8 @@ def _fake_session(email_taken: bool) -> MagicMock:
     session.scalar = AsyncMock(return_value=email_taken)
     session.commit = AsyncMock()
     session.rollback = AsyncMock()
+    session.execute = AsyncMock()
+    session.get = AsyncMock(return_value=None)
 
     async def refresh(entity: object) -> None:
         # Bez bazy te pola są po ``commit`` puste (w modelu są typowane jako niepuste).
@@ -59,3 +62,21 @@ def session() -> Iterator[MagicMock]:
 def session_email_taken() -> Iterator[MagicMock]:
     """Atrapa sesji, w której konto o podanym e-mailu już istnieje."""
     yield from _override_db(_fake_session(email_taken=True))
+
+
+def make_user(role: UserRole, password_hash: str | None, **overrides) -> UserEntity:
+    """Użytkownik jak wczytany z bazy (z ``id`` i ``created_at``)."""
+    fields = {
+        "id": uuid4(),
+        "email": "jan@example.com",
+        "password_hash": password_hash,
+        "role": role,
+        "is_blocked": False,
+        "created_at": datetime.now(UTC),
+    }
+    return UserEntity(**(fields | overrides))
+
+
+def bearer(user: UserEntity) -> dict[str, str]:
+    """Nagłówek ``Authorization`` z ważnym tokenem dla użytkownika."""
+    return {"Authorization": f"Bearer {create_access_token(user.id)}"}

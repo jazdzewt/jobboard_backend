@@ -1,9 +1,15 @@
 """Testy zakładania konta pracodawcy (``/api/employer/accounts``) bez prawdziwej bazy danych."""
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.models.domain import UserRole
+from app.security import hash_password
+from tests.conftest import bearer, make_user
 
 client = TestClient(app)
 
@@ -53,3 +59,47 @@ def test_register_employer_missing_required_field_returns_422(session, missing) 
     response = client.post("/api/employer/accounts/register", json=payload)
 
     assert response.status_code == 422
+
+
+# --- usuwanie konta ---
+
+PASSWORD_HASH = asyncio.run(hash_password(EMPLOYER["password"]))
+
+
+def _delete(user, password: str = EMPLOYER["password"]):
+    return client.request(
+        "DELETE", "/api/employer/accounts/me", json={"password": password}, headers=bearer(user)
+    )
+
+
+def test_delete_employer_account_removes_current_user(session) -> None:
+    user = make_user(UserRole.EMPLOYER, PASSWORD_HASH)
+    session.get = AsyncMock(return_value=user)
+
+    response = _delete(user)
+
+    assert response.status_code == 200
+    statement = session.execute.call_args.args[0]
+    assert str(statement).startswith("DELETE FROM users")
+    assert list(statement.compile().params.values()) == [user.id]
+    session.commit.assert_awaited_once()
+
+
+def test_delete_employer_account_wrong_password_returns_403(session) -> None:
+    user = make_user(UserRole.EMPLOYER, PASSWORD_HASH)
+    session.get = AsyncMock(return_value=user)
+
+    response = _delete(user, password="zlehaslo123")
+
+    assert response.status_code == 403
+    session.execute.assert_not_awaited()
+
+
+def test_delete_employer_account_as_candidate_returns_403(session) -> None:
+    user = make_user(UserRole.CANDIDATE, PASSWORD_HASH)
+    session.get = AsyncMock(return_value=user)
+
+    response = _delete(user)
+
+    assert response.status_code == 403
+    session.execute.assert_not_awaited()

@@ -39,6 +39,8 @@ from app.dependencies import get_redis
 from app.resources.constants import (
     BAN_SECONDS,
     BAN_THRESHOLD,
+    DELETE_ACCOUNT_RATE_LIMIT,
+    DELETE_ACCOUNT_RATE_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT,
     LOGIN_RATE_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT,
@@ -162,4 +164,11 @@ register_rate_limit = RateLimiter(
 # Próby logowania (udane i nieudane) z jednego IP.
 login_rate_limit = RateLimiter(
     scope="login", limit=LOGIN_RATE_LIMIT, window_seconds=LOGIN_RATE_WINDOW_SECONDS
+)
+
+# Usuwanie konta, wspólnie dla kandydata i pracodawcy.
+delete_account_rate_limit = RateLimiter(
+    scope="delete_account",
+    limit=DELETE_ACCOUNT_RATE_LIMIT,
+    window_seconds=DELETE_ACCOUNT_RATE_WINDOW_SECONDS,
 )

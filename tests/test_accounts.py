@@ -1,10 +1,17 @@
 """Testy zakładania konta kandydata (``/api/accounts``) bez prawdziwej bazy danych."""
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
+from app.models.domain import UserEntity, UserRole
+from app.resources.constants import DELETE_ACCOUNT_RATE_LIMIT
+from app.security import hash_password
+from tests.conftest import bearer, make_user
 
 client = TestClient(app)
 
@@ -70,3 +77,88 @@ def test_register_candidate_invalid_data_returns_422(session, override) -> None:
 
     assert response.status_code == 422
     session.commit.assert_not_awaited()
+
+
+# --- usuwanie konta ---
+
+PASSWORD_HASH = asyncio.run(hash_password(CANDIDATE["password"]))
+
+
+def _delete(user: UserEntity | None, password: str = CANDIDATE["password"], **kwargs):
+    headers = bearer(user) if user else {}
+    return client.request(
+        "DELETE", "/api/accounts/me", json={"password": password}, headers=headers, **kwargs
+    )
+
+
+def _logged_in(session, role: UserRole = UserRole.CANDIDATE, **overrides) -> UserEntity:
+    user = make_user(role, PASSWORD_HASH, **overrides)
+    session.get = AsyncMock(return_value=user)
+    return user
+
+
+def test_delete_account_removes_current_user(session) -> None:
+    user = _logged_in(session)
+
+    response = _delete(user)
+
+    assert response.status_code == 200
+    statement = session.execute.call_args.args[0]
+    assert str(statement).startswith("DELETE FROM users")
+    assert list(statement.compile().params.values()) == [user.id]
+    session.commit.assert_awaited_once()
+
+
+def test_delete_account_wrong_password_returns_403(session) -> None:
+    user = _logged_in(session)
+
+    response = _delete(user, password="zlehaslo123")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Invalid password!"}
+    session.execute.assert_not_awaited()
+
+
+def test_delete_account_without_token_returns_401(session) -> None:
+    response = _delete(None)
+
+    assert response.status_code == 401
+    session.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize("role", [UserRole.EMPLOYER, UserRole.ADMIN])
+def test_delete_candidate_account_with_other_role_returns_403(session, role) -> None:
+    user = _logged_in(session, role)
+
+    response = _delete(user)
+
+    assert response.status_code == 403
+    session.execute.assert_not_awaited()
+
+
+def test_delete_account_blocked_user_returns_403(session) -> None:
+    user = _logged_in(session, is_blocked=True)
+
+    response = _delete(user)
+
+    assert response.status_code == 403
+    session.execute.assert_not_awaited()
+
+
+def test_delete_account_requires_password(session) -> None:
+    user = _logged_in(session)
+
+    response = client.request("DELETE", "/api/accounts/me", json={}, headers=bearer(user))
+
+    assert response.status_code == 422
+
+
+def test_delete_account_rate_limit(session) -> None:
+    user = _logged_in(session)
+    for _ in range(DELETE_ACCOUNT_RATE_LIMIT):
+        assert _delete(user, password="zlehaslo123").status_code == 403
+
+    response = _delete(user)
+
+    assert response.status_code == 429
+    session.execute.assert_not_awaited()

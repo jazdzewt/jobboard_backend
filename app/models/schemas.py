@@ -93,3 +93,9 @@ class TokenResponse(BaseModel):
 
     access_token: str
     token_type: str = "bearer"
+
+
+class DeleteAccountRequest(BaseModel):
+    """Potwierdzenie usunięcia konta aktualnym hasłem."""
+
+    password: Annotated[str, Field(max_length=PASSWORD_MAX_LENGTH)]

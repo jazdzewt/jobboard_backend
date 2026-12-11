@@ -25,6 +25,10 @@ REGISTER_RATE_WINDOW_SECONDS = 60 * 60
 LOGIN_RATE_LIMIT = 20
 LOGIN_RATE_WINDOW_SECONDS = 15 * 60
 
+# Usuwanie konta (potwierdzane hasłem, więc limit utrudnia jego zgadywanie).
+DELETE_ACCOUNT_RATE_LIMIT = 5
+DELETE_ACCOUNT_RATE_WINDOW_SECONDS = 15 * 60
+
 # --- Bany IP (zob. app.rate_limit) ---
 
 # Tyle odrzuceń przez limitery (łącznie ze wszystkich) daje bana...

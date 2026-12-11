@@ -4,10 +4,11 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models.domain import CompanyEntity, UserRole
-from app.models.schemas import EmployerRegisterRequest, UserResponse
-from app.rate_limit import register_rate_limit
-from app.services.accounts import build_user, commit_new_account
+from app.dependencies import require_role
+from app.models.domain import CompanyEntity, UserEntity, UserRole
+from app.models.schemas import DeleteAccountRequest, EmployerRegisterRequest, UserResponse
+from app.rate_limit import delete_account_rate_limit, register_rate_limit
+from app.services.accounts import build_user, commit_new_account, delete_account
 
 router = APIRouter()
 
@@ -37,3 +38,27 @@ async def register_employer(body: EmployerRegisterRequest, db: AsyncSession = De
     await commit_new_account(db, user, company)
 
     return user
+
+
+@router.delete(
+    "/me",
+    dependencies=[Depends(delete_account_rate_limit)],
+    summary="Usunięcie własnego konta pracodawcy",
+)
+async def delete_my_account(
+    body: DeleteAccountRequest,
+    user: UserEntity = Depends(require_role(UserRole.EMPLOYER)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Usuwa konto zalogowanego pracodawcy razem z firmą, jej ofertami i aplikacjami na nie.
+
+    Usuwane jest zawsze konto z tokenu (nie da się wskazać innego), a dodatkowo
+    trzeba podać aktualne hasło, żeby przejęty token nie wystarczył.
+
+    Raises:
+        HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403 przy złym
+            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób.
+    """
+    await delete_account(db, user, body.password)
+
+    return "Account successfully deleted!"

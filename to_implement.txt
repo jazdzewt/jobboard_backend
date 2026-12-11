@@ -134,6 +134,22 @@ w app/dependencies.py, limit 10 prób logowania / 15 min z jednego IP.
   użytkownik może się logować.
 
 
+8. Usuwanie konta: dalsze kroki
+-------------------------------
+Jest: DELETE /api/accounts/me i DELETE /api/employer/accounts/me (token + hasło),
+baza usuwa kaskadowo profil/firmę, oferty, CV (metadane) i aplikacje.
+
+- Dane w module AI: przy usuwaniu kandydata wywołać /cvs/delete_all/{user_uuid},
+  przy usuwaniu pracodawcy usunąć jego oferty (company_uuid). Inaczej zostają tam
+  zanonimizowane CV/oferty i wyniki dopasowań (RODO: prawo do usunięcia danych).
+- Pliki CV na dysku/MinIO (storage_path) i logo firmy (logo_path) - baza usuwa
+  tylko wiersze, pliki trzeba skasować osobno (najlepiej po commicie).
+- Usunięcie pracodawcy kasuje też aplikacje kandydatów na jego oferty -
+  rozważyć powiadomienie kandydatów albo zamknięcie ofert zamiast kasowania.
+- Wydane tokeny usuniętego konta przestają działać od razu (get_current_user
+  nie znajduje użytkownika -> 401).
+
+
 Źródła
 ------
 - API Wykazu podatników VAT: https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat.
