@@ -14,5 +14,18 @@ services:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
 
+  clamav:
+    image: clamav/clamav:stable
+    container_name: jobboard_backend_clamav
+    # clamd nasłuchuje po TCP na 3310. Przy pierwszym starcie freshclam pobiera
+    # bazę sygnatur (~300 MB), więc gotowość może zająć kilka minut; obraz ma
+    # własny HEALTHCHECK, stan widać w `docker compose ps`.
+    ports:
+      - "${CLAMAV_PORT:-3310}:3310"
+    volumes:
+      - clamav_data:/var/lib/clamav
+    restart: unless-stopped
+
 volumes:
   postgres_data:
+  clamav_data:

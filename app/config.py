@@ -8,5 +8,9 @@ class Settings(BaseSettings):
 
     database_url: str
 
+    clamav_host: str = "localhost"
+    clamav_port: int = 3310
+    clamav_timeout: float = 30
+
 
 settings = Settings()  # pyrefly: ignore[missing-argument]
