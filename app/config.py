@@ -13,4 +13,4 @@ class Settings(BaseSettings):
     clamav_timeout: float = 30
 
 
-settings = Settings()  # pyrefly: ignore[missing-argument]
+settings = Settings()

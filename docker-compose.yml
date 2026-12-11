@@ -20,6 +20,10 @@ services:
     # clamd nasłuchuje po TCP na 3310. Przy pierwszym starcie freshclam pobiera
     # bazę sygnatur (~300 MB), więc gotowość może zająć kilka minut; obraz ma
     # własny HEALTHCHECK, stan widać w `docker compose ps`.
+    # Bez env_file: kontener dostaje tylko te zmienne, a nie całe .env (z hasłem bazy).
+    environment:
+      FRESHCLAM_CHECKS: ${CLAMAV_FRESHCLAM_CHECKS:-12}
+      CLAMD_STARTUP_TIMEOUT: ${CLAMAV_STARTUP_TIMEOUT:-1800}
     ports:
       - "${CLAMAV_PORT:-3310}:3310"
     volumes:
