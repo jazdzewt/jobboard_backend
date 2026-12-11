@@ -1,9 +1,72 @@
-"""Zależności FastAPI udostępniające zasoby tworzone w ``lifespan`` (``app.state``)."""
+"""Zależności FastAPI: zasoby z ``lifespan`` (``app.state``) i zalogowany użytkownik."""
 
-from fastapi import Request
+from collections.abc import Awaitable, Callable
+
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.models.domain import UserEntity, UserRole
+from app.security import decode_access_token
+
+# Odczytuje token z nagłówka ``Authorization: Bearer <token>``. ``auto_error=False``:
+# brak nagłówka obsługujemy sami, żeby zawsze zwracać 401 z ``WWW-Authenticate``.
+# Dzięki temu w Swaggerze jest przycisk "Authorize", do którego wkleja się token.
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+_INVALID_TOKEN = HTTPException(
+    401, "Invalid or expired token!", headers={"WWW-Authenticate": "Bearer"}
+)
 
 
 def get_redis(request: Request) -> Redis:
     """Klient Redisa (liczniki limitera żądań), utworzony przy starcie aplikacji."""
     return request.app.state.redis
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> UserEntity:
+    """Zwraca zalogowanego użytkownika na podstawie tokenu z nagłówka.
+
+    Użytkownik jest wczytywany z bazy przy każdym żądaniu, więc zablokowanie
+    lub usunięcie konta działa od razu, a nie dopiero po wygaśnięciu tokenu.
+
+    Raises:
+        HTTPException: 401 przy braku, wygaśnięciu lub złym tokenie albo gdy konta
+            już nie ma, 403 gdy konto jest zablokowane.
+    """
+    if credentials is None:
+        raise _INVALID_TOKEN
+
+    user_id = decode_access_token(credentials.credentials)
+    if user_id is None:
+        raise _INVALID_TOKEN
+
+    user = await db.get(UserEntity, user_id)
+    if user is None:
+        raise _INVALID_TOKEN
+    if user.is_blocked:
+        raise HTTPException(403, "Account is blocked!")
+
+    return user
+
+
+def require_role(*roles: UserRole) -> Callable[..., Awaitable[UserEntity]]:
+    """Zależność wpuszczająca tylko użytkowników z jedną z podanych ról.
+
+    Przykład: ``user: UserEntity = Depends(require_role(UserRole.ADMIN))``.
+
+    Raises:
+        HTTPException: 401 jak w ``get_current_user``, 403 przy innej roli.
+    """
+
+    async def dependency(user: UserEntity = Depends(get_current_user)) -> UserEntity:
+        if user.role not in roles:
+            raise HTTPException(403, "Insufficient permissions!")
+        return user
+
+    return dependency

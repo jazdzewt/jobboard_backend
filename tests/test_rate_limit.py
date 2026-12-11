@@ -7,8 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.rate_limit import (
-    _BAN_SECONDS,
-    _BAN_THRESHOLD,
     RateLimiter,
     ban_key,
     check_ip_ban,
@@ -16,6 +14,7 @@ from app.rate_limit import (
     register_rate_limit,
     violations_key,
 )
+from app.resources.constants import BAN_SECONDS, BAN_THRESHOLD
 
 IP = "1.1.1.1"
 CANDIDATE = {
@@ -107,7 +106,7 @@ async def test_keys_do_not_contain_plain_ip(fake_redis) -> None:
     limiter = RateLimiter(scope="test", limit=1, window_seconds=60)
     keys: set[str] = set()
     # Pierwsze żądanie, wykroczenia i ban: po drodze powstają wszystkie rodzaje kluczy.
-    for _ in range(1 + _BAN_THRESHOLD):
+    for _ in range(1 + BAN_THRESHOLD):
         try:
             await _hit(limiter, fake_redis, "203.0.113.7")
         except HTTPException:
@@ -152,32 +151,32 @@ async def test_ban_after_threshold_violations(fake_redis) -> None:
     limiter = RateLimiter(scope="test", limit=1, window_seconds=60)
     await _hit(limiter, fake_redis)
 
-    for _ in range(_BAN_THRESHOLD - 1):
+    for _ in range(BAN_THRESHOLD - 1):
         await _reject(limiter, fake_redis)
     assert not await fake_redis.exists(ban_key(_client()))
 
     error = await _reject(limiter, fake_redis)
 
-    assert error.headers == {"Retry-After": str(_BAN_SECONDS)}
-    assert await fake_redis.ttl(ban_key(_client())) == _BAN_SECONDS
+    assert error.headers == {"Retry-After": str(BAN_SECONDS)}
+    assert await fake_redis.ttl(ban_key(_client())) == BAN_SECONDS
 
 
 @pytest.mark.asyncio
 async def test_next_ban_needs_threshold_violations_again(fake_redis) -> None:
     limiter = RateLimiter(scope="test", limit=1, window_seconds=60)
     await _hit(limiter, fake_redis)
-    for _ in range(_BAN_THRESHOLD):
+    for _ in range(BAN_THRESHOLD):
         await _reject(limiter, fake_redis)
     await fake_redis.delete(ban_key(_client()))  # tak wygląda koniec bana
 
-    for _ in range(_BAN_THRESHOLD - 1):
+    for _ in range(BAN_THRESHOLD - 1):
         error = await _reject(limiter, fake_redis)
-        assert error.headers != {"Retry-After": str(_BAN_SECONDS)}
+        assert error.headers != {"Retry-After": str(BAN_SECONDS)}
     assert not await fake_redis.exists(ban_key(_client()))
 
     error = await _reject(limiter, fake_redis)
-    assert error.headers == {"Retry-After": str(_BAN_SECONDS)}
-    assert await fake_redis.ttl(ban_key(_client())) == _BAN_SECONDS
+    assert error.headers == {"Retry-After": str(BAN_SECONDS)}
+    assert await fake_redis.ttl(ban_key(_client())) == BAN_SECONDS
 
 
 @pytest.mark.asyncio
@@ -186,7 +185,7 @@ async def test_violations_from_all_limiters_add_up(fake_redis) -> None:
     for limiter in limiters:
         await _hit(limiter, fake_redis)
 
-    for limiter in limiters[:_BAN_THRESHOLD]:
+    for limiter in limiters[:BAN_THRESHOLD]:
         await _reject(limiter, fake_redis)
 
     assert await fake_redis.exists(ban_key(_client()))
@@ -206,7 +205,7 @@ async def test_check_ip_ban_rejects_banned_ip_only(fake_redis) -> None:
 
 def test_banned_ip_is_rejected_on_every_endpoint(session) -> None:
     client = TestClient(app)
-    for _ in range(register_rate_limit.limit + _BAN_THRESHOLD):
+    for _ in range(register_rate_limit.limit + BAN_THRESHOLD):
         client.post("/api/accounts/register", json={})
 
     for method, url in [
@@ -216,6 +215,6 @@ def test_banned_ip_is_rejected_on_every_endpoint(session) -> None:
     ]:
         response = client.request(method, url, json=CANDIDATE)
         assert response.status_code == 429, url
-        assert response.headers["Retry-After"] == str(_BAN_SECONDS)
+        assert response.headers["Retry-After"] == str(BAN_SECONDS)
 
     session.commit.assert_not_awaited()

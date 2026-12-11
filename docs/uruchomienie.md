@@ -43,6 +43,8 @@ Potem uzupełnij `.env`:
 - `RATE_LIMIT_SECRET`: losowy klucz, którym limiter hashuje adresy IP w Redisie.
   Wygeneruj go poleceniem z komentarza w `.env.example`. Nie ma wartości domyślnej,
   więc bez niego aplikacja ani testy nie wystartują.
+- `JWT_SECRET`: losowy klucz podpisujący tokeny logowania, wygenerowany tak samo.
+  Też nie ma wartości domyślnej. Jego zmiana wylogowuje wszystkich użytkowników.
 
 **Linie, których nie uzupełniasz, usuń**: pusta wartość (np. `CLAMAV_PORT=`) nadpisuje
 wartość domyślną z `app/config.py` pustym napisem.
@@ -81,6 +83,16 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 | `localhost:3310`                    | clamd (ClamAV) po TCP                                 |
 | `localhost:6380`                    | Redis (liczniki limitera żądań, bany IP)              |
 
+### Logowanie w Swaggerze
+
+1. Załóż konto przez `POST /api/accounts/register` (albo `/api/employer/accounts/register`).
+2. Zaloguj się przez `POST /api/auth/login` (`{"email": "...", "password": "..."}`)
+   i skopiuj `access_token` z odpowiedzi.
+3. Kliknij **Authorize** (kłódka w prawym górnym rogu), wklej token (bez słowa `Bearer`)
+   i zatwierdź.
+4. Swagger dołącza token do kolejnych żądań, np. `GET /api/auth/me`. Token jest ważny
+   `ACCESS_TOKEN_MINUTES` minut (60, w `app/resources/constants.py`), potem trzeba zalogować się ponownie.
+
 `/api/health` zwraca `200`, gdy baza, ClamAV i Redis odpowiadają, a `503`, gdy któreś nie:
 
 ```json
@@ -105,7 +117,7 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
   osobny i pusty dla każdego testu.
 - Żaden test nie łączy się z bazą, prawdziwym ClamAV ani prawdziwym Redisem. Zielone testy nie sprawdzają
   więc połączenia z kontenerami. To sprawdzisz przez `/api/health` przy działającym API.
-- Testy importują konfigurację, więc `DATABASE_URL` i `RATE_LIMIT_SECRET` muszą być ustawione (w `.env` albo
+- Testy importują konfigurację, więc `DATABASE_URL`, `RATE_LIMIT_SECRET` i `JWT_SECRET` muszą być ustawione (w `.env` albo
   w zmiennej środowiskowej), choć baza nie musi działać.
 
 ## 6. Zatrzymanie
@@ -135,5 +147,5 @@ docker compose down -v     # usuwa też wolumeny: baza od zera, ClamAV pobierze 
 | Objaw | Przyczyna i rozwiązanie |
 |-------|-------------------------|
 | `ValidationError` z `database_url` | Brak `.env` albo `DATABASE_URL` w nim. Wystarczy dowolny poprawny adres, baza nie musi działać. |
-| `ValidationError` z `rate_limit_secret` | Brak `RATE_LIMIT_SECRET` w `.env`. Wygeneruj go (zob. punkt 2). |
+| `ValidationError` z `rate_limit_secret` lub `jwt_secret` | Brak `RATE_LIMIT_SECRET` / `JWT_SECRET` w `.env`. Wygeneruj je (zob. punkt 2). |
 | `test_connection_refused_raises` trwa około 2 s | Tak działa Windows przy odrzuconym połączeniu. To nie błąd. |

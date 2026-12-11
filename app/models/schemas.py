@@ -14,11 +14,7 @@ from pydantic import (
 )
 
 from app.models.domain import UserRole
-
-PASSWORD_MIN_LENGTH = 8
-# Górny limit chroni przed wysyłaniem ogromnych haseł, których hashowanie
-# Argon2 zajmowałoby dużo czasu.
-PASSWORD_MAX_LENGTH = 128
+from app.resources.constants import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
 
 _NIP_WEIGHTS = (6, 5, 7, 2, 3, 4, 5, 6, 7)
 
@@ -82,3 +78,18 @@ class UserResponse(BaseModel):
     email: str
     role: UserRole
     created_at: datetime
+
+
+class LoginRequest(BaseModel):
+    """Dane logowania."""
+
+    email: EmailStr
+    # Bez minimalnej długości: przy logowaniu wystarczy, że hasło się nie zgadza.
+    password: Annotated[str, Field(max_length=PASSWORD_MAX_LENGTH)]
+
+
+class TokenResponse(BaseModel):
+    """Token dostępu zwracany po zalogowaniu; wysyłany potem jako ``Authorization: Bearer``."""
+
+    access_token: str
+    token_type: str = "bearer"

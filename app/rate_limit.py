@@ -8,7 +8,8 @@ Wada stałego okna: na granicy dwóch okien da się wysłać do ``2 * limit`` ż
 
 Bany: każde żądanie odrzucone przez dowolny limiter to wykroczenie. Wykroczenia
 ze wszystkich limiterów sumują się w jeden licznik na adres IP. Od
-``BAN_THRESHOLD`` wykroczeń w ciągu ``VIOLATION_WINDOW_SECONDS`` adres dostaje
+``BAN_THRESHOLD`` wykroczeń w ciągu ``VIOLATION_WINDOW_SECONDS`` (stałe w
+``app.resources.constants``) adres dostaje
 bana na ``BAN_SECONDS`` na całe API (``check_ip_ban`` jest globalną zależnością
 w ``app.main``). Założenie bana zeruje licznik wykroczeń, więc kolejny ban
 wymaga znowu ``BAN_THRESHOLD`` wykroczeń. Bany są tylko czasowe: jeden adres IP
@@ -35,12 +36,17 @@ from redis.exceptions import RedisError
 
 from app.config import settings
 from app.dependencies import get_redis
+from app.resources.constants import (
+    BAN_SECONDS,
+    BAN_THRESHOLD,
+    LOGIN_RATE_LIMIT,
+    LOGIN_RATE_WINDOW_SECONDS,
+    REGISTER_RATE_LIMIT,
+    REGISTER_RATE_WINDOW_SECONDS,
+    VIOLATION_WINDOW_SECONDS,
+)
 
 logger = logging.getLogger(__name__)
-
-_BAN_THRESHOLD = 3
-_VIOLATION_WINDOW_SECONDS = 24 * 60 * 60
-_BAN_SECONDS = 20 * 60
 
 
 def client_id(request: Request) -> str:
@@ -73,21 +79,21 @@ async def _register_violation(redis: Redis, client: str) -> bool:
     """Zapisuje wykroczenie; gdy to oznacza bana, zakłada go i zwraca ``True``."""
     async with redis.pipeline(transaction=True) as pipe:
         pipe.incr(violations_key(client))
-        pipe.expire(violations_key(client), _VIOLATION_WINDOW_SECONDS, nx=True)
+        pipe.expire(violations_key(client), VIOLATION_WINDOW_SECONDS, nx=True)
         violations, _ = await pipe.execute()
 
-    if violations < _BAN_THRESHOLD:
+    if violations < BAN_THRESHOLD:
         return False
 
     async with redis.pipeline(transaction=True) as pipe:
-        pipe.set(ban_key(client), 1, ex=_BAN_SECONDS)
+        pipe.set(ban_key(client), 1, ex=BAN_SECONDS)
         pipe.delete(violations_key(client))
         await pipe.execute()
 
     logger.warning(
         "Client %s banned for %d s after %d rate limit violations",
         client[:12],
-        _BAN_SECONDS,
+        BAN_SECONDS,
         violations,
     )
     return True
@@ -145,8 +151,15 @@ class RateLimiter:
             )
             return
 
-        raise _too_many_requests(_BAN_SECONDS if banned else retry_after)
+        raise _too_many_requests(BAN_SECONDS if banned else retry_after)
 
 
 # Wspólny limit dla rejestracji kandydata i pracodawcy.
-register_rate_limit = RateLimiter(scope="register", limit=10, window_seconds=3600)
+register_rate_limit = RateLimiter(
+    scope="register", limit=REGISTER_RATE_LIMIT, window_seconds=REGISTER_RATE_WINDOW_SECONDS
+)
+
+# Próby logowania (udane i nieudane) z jednego IP.
+login_rate_limit = RateLimiter(
+    scope="login", limit=LOGIN_RATE_LIMIT, window_seconds=LOGIN_RATE_WINDOW_SECONDS
+)

@@ -105,7 +105,7 @@ Bany: każde 429 to wykroczenie (wspólny licznik dla wszystkich limiterów);
 - Biała lista IP, których nigdy nie banujemy (np. monitoring) - w config.py.
   Zwłaszcza /api/health jest objęty banem.
 - Rozważyć, czy 3 odrzucone żądania to nie za mało: użytkownik, który po 429
-  ponowi formularz dwa razy, dostaje bana (stałe w app/rate_limit.py).
+  ponowi formularz dwa razy, dostaje bana (stałe w app/resources/constants.py).
 
 - Logowanie: limiter na IP + osobny limit na e-mail (np. 5 nieudanych prób
   na 15 min). Sam limit na IP nie chroni przed zgadywaniem hasła z wielu IP.
@@ -116,6 +116,22 @@ Bany: każde 429 to wykroczenie (wspólny licznik dla wszystkich limiterów);
 - Za reverse proxy: uvicorn z --proxy-headers --forwarded-allow-ips=<proxy>,
   inaczej wszyscy dzielą jeden limit (adres proxy).
 - Ewentualnie limity przenieść do config.py, żeby dało się je zmieniać z .env.
+
+
+7. Logowanie: dalsze kroki
+--------------------------
+Jest: POST /api/auth/login (JWT w nagłówku Authorization: Bearer, ważny 60 min,
+bez refresh tokenów), GET /api/auth/me, get_current_user i require_role
+w app/dependencies.py, limit 10 prób logowania / 15 min z jednego IP.
+
+- Token nie jest unieważniany przy zmianie hasła ani "wylogowaniu" - działa do
+  wygaśnięcia. Rozwiązanie: refresh tokeny (pkt 5) albo pole users.token_version
+  wpisywane do tokenu i sprawdzane w get_current_user.
+- Limit nieudanych logowań na e-mail (pkt 6).
+- Zakładanie pierwszego admina: skrypt app/cli.py create-admin (hasło przez getpass);
+  kolejni admini: POST /api/admin/accounts z require_role(UserRole.ADMIN).
+- Gdy dojdzie potwierdzanie e-maila (pkt 1): zdecydować, czy niepotwierdzony
+  użytkownik może się logować.
 
 
 Źródła

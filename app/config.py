@@ -20,5 +20,8 @@ class Settings(BaseSettings):
     # Musi być taki sam we wszystkich instancjach, żeby liczyły wspólny limit.
     rate_limit_secret: SecretStr
 
+    # Klucz podpisujący tokeny JWT. Jego zmiana unieważnia wszystkie wydane tokeny.
+    jwt_secret: SecretStr
+
 
 settings = Settings()
