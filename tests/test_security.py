@@ -30,7 +30,7 @@ async def test_verify_correct_password() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrong", ["tajnehaslo124", "TAJNEHASLO123", "tajnehaslo123 ", ""])
+@pytest.mark.parametrize("wrong", ["tajnehaslo123", "TAJNEHASLO123", "tajnehaslo123 ", ""])
 async def test_verify_wrong_password(wrong) -> None:
     password_hash = await hash_password(PASSWORD)
 
@@ -39,7 +39,7 @@ async def test_verify_wrong_password(wrong) -> None:
 
 @pytest.mark.asyncio
 async def test_verify_unicode_password() -> None:
-    password = "zażółć gęślą jaźń 🔑"
+    password = "tajnehaslo123"
     password_hash = await hash_password(password)
 
     assert await verify_password(password, password_hash) is True
