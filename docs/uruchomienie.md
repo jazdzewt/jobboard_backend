@@ -16,7 +16,8 @@ Polecenia są podane dla Windows (PowerShell). Na Linuksie i macOS zamiast
 
   Baza stoi na porcie `5433`, bo `5432` zajmuje baza modułu `jobboard`.
   Z tego samego powodu Redis stoi na `6380` (`6379` zajmuje Redis modułu `jobboard`).
-  Redis trzyma tylko liczniki limitera żądań i nic nie zapisuje na dysk.
+  Redis trzyma tylko liczniki limitera żądań i czasowe bany adresów IP. Nic nie zapisuje
+  na dysk, więc restart kontenera zdejmuje wszystkie bany.
   ClamAV potrzebuje około 1,5–3 GB RAM. Przy niskim limicie pamięci w Docker Desktop
   kontener może się restartować.
 
@@ -78,7 +79,7 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 | http://127.0.0.1:8000/api/health    | Stan bazy i ClamAV                                    |
 | `localhost:5433`                    | PostgreSQL (dane logowania z `.env`)                  |
 | `localhost:3310`                    | clamd (ClamAV) po TCP                                 |
-| `localhost:6380`                    | Redis (liczniki limitera żądań)                       |
+| `localhost:6380`                    | Redis (liczniki limitera żądań, bany IP)              |
 
 `/api/health` zwraca `200`, gdy baza, ClamAV i Redis odpowiadają, a `503`, gdy któreś nie:
 

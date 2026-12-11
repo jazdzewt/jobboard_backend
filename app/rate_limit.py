@@ -1,20 +1,28 @@
-"""Limit liczby żądań z jednego adresu IP, z licznikami w Redisie.
+"""Limit liczby żądań z jednego adresu IP i czasowe bany, z licznikami w Redisie.
 
-Algorytm: stałe okno. Pierwsze żądanie tworzy licznik z czasem życia
+Limit: stałe okno. Pierwsze żądanie tworzy licznik z czasem życia
 ``window_seconds``, kolejne go zwiększają (``INCR`` jest atomowy, więc działa
 przy wielu procesach i instancjach). Odrzucone żądania nie przedłużają blokady,
 bo czas życia jest ustawiany tylko raz (``EXPIRE ... NX``, Redis 7+).
 Wada stałego okna: na granicy dwóch okien da się wysłać do ``2 * limit`` żądań.
 
-Adres IP trafia do klucza jako HMAC z ``RATE_LIMIT_SECRET``, więc w Redisie
+Bany: każde żądanie odrzucone przez dowolny limiter to wykroczenie. Wykroczenia
+ze wszystkich limiterów sumują się w jeden licznik na adres IP. Od
+``BAN_THRESHOLD`` wykroczeń w ciągu ``VIOLATION_WINDOW_SECONDS`` adres dostaje
+bana na ``BAN_SECONDS`` na całe API (``check_ip_ban`` jest globalną zależnością
+w ``app.main``). Założenie bana zeruje licznik wykroczeń, więc kolejny ban
+wymaga znowu ``BAN_THRESHOLD`` wykroczeń. Bany są tylko czasowe: jeden adres IP
+często współdzieli wiele osób (uczelnia, biuro, internet mobilny).
+
+Adres IP trafia do kluczy jako HMAC z ``RATE_LIMIT_SECRET``, więc w Redisie
 nie ma adresów jawnym tekstem (zwykły SHA-256 adresu IPv4 da się odwrócić).
 
 Gdy Redis nie odpowiada, żądanie jest przepuszczane, a błąd logowany
-(lepiej chwilowo bez limitu niż bez rejestracji).
+(lepiej chwilowo bez limitu niż bez całego API).
 
 Za reverse proxy (nginx itp.) ``request.client.host`` to adres proxy, więc
 uvicorn musi dostać ``--proxy-headers --forwarded-allow-ips=<adres proxy>``,
-inaczej wszyscy użytkownicy dzielą jeden limit.
+inaczej wszyscy użytkownicy dzielą jeden limit i jednego bana.
 """
 
 import hashlib
@@ -30,10 +38,72 @@ from app.dependencies import get_redis
 
 logger = logging.getLogger(__name__)
 
+_BAN_THRESHOLD = 3
+_VIOLATION_WINDOW_SECONDS = 24 * 60 * 60
+_BAN_SECONDS = 20 * 60
 
-def _hash_ip(ip: str) -> str:
+
+def client_id(request: Request) -> str:
+    """Identyfikator klienta do kluczy w Redisie: HMAC jego adresu IP."""
+    ip = request.client.host if request.client else "unknown"
     secret = settings.rate_limit_secret.get_secret_value().encode()
     return hmac.new(secret, ip.encode(), hashlib.sha256).hexdigest()
+
+
+def ban_key(client: str) -> str:
+    """Klucz bana w Redisie; istnieje, dopóki ban trwa."""
+    return f"ban:{client}"
+
+
+def violations_key(client: str) -> str:
+    """Klucz licznika wykroczeń (wspólny dla wszystkich limiterów)."""
+    return f"ratelimit:violations:{client}"
+
+
+def _too_many_requests(retry_after: int) -> HTTPException:
+    return HTTPException(
+        429,
+        "Too many requests, try again later!",
+        # TTL < 1, gdy klucz właśnie wygasł; klient i tak powinien chwilę poczekać.
+        headers={"Retry-After": str(max(retry_after, 1))},
+    )
+
+
+async def _register_violation(redis: Redis, client: str) -> bool:
+    """Zapisuje wykroczenie; gdy to oznacza bana, zakłada go i zwraca ``True``."""
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.incr(violations_key(client))
+        pipe.expire(violations_key(client), _VIOLATION_WINDOW_SECONDS, nx=True)
+        violations, _ = await pipe.execute()
+
+    if violations < _BAN_THRESHOLD:
+        return False
+
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.set(ban_key(client), 1, ex=_BAN_SECONDS)
+        pipe.delete(violations_key(client))
+        await pipe.execute()
+
+    logger.warning(
+        "Client %s banned for %d s after %d rate limit violations",
+        client[:12],
+        _BAN_SECONDS,
+        violations,
+    )
+    return True
+
+
+async def check_ip_ban(request: Request, redis: Redis = Depends(get_redis)) -> None:
+    """Globalna zależność: odrzuca żądania z zbanowanego adresu IP (429 z ``Retry-After``)."""
+    try:
+        ttl = await redis.ttl(ban_key(client_id(request)))
+    except RedisError:
+        logger.exception("IP ban check: Redis unavailable, request let through")
+        return
+
+    # -2: klucza nie ma, czyli brak bana.
+    if ttl != -2:
+        raise _too_many_requests(ttl)
 
 
 class RateLimiter:
@@ -41,7 +111,8 @@ class RateLimiter:
 
     Jedna instancja może chronić kilka endpointów; mają wtedy wspólny limit.
     ``scope`` odróżnia klucze różnych limiterów w Redisie.
-    Po przekroczeniu zwraca 429 z nagłówkiem ``Retry-After``.
+    Po przekroczeniu zwraca 429 z nagłówkiem ``Retry-After`` i zapisuje wykroczenie,
+    które może skończyć się banem (zob. opis modułu).
     """
 
     def __init__(self, scope: str, limit: int, window_seconds: int):
@@ -49,13 +120,13 @@ class RateLimiter:
         self.limit = limit
         self.window_seconds = window_seconds
 
-    def key_for(self, ip: str) -> str:
-        """Klucz licznika w Redisie dla danego adresu IP."""
-        return f"ratelimit:{self.scope}:{_hash_ip(ip)}"
+    def key_for(self, client: str) -> str:
+        """Klucz licznika żądań w Redisie dla danego klienta (``client_id``)."""
+        return f"ratelimit:{self.scope}:{client}"
 
     async def __call__(self, request: Request, redis: Redis = Depends(get_redis)) -> None:
-        ip = request.client.host if request.client else "unknown"
-        key = self.key_for(ip)
+        client = client_id(request)
+        key = self.key_for(client)
 
         try:
             async with redis.pipeline(transaction=True) as pipe:
@@ -66,19 +137,15 @@ class RateLimiter:
             if count <= self.limit:
                 return
 
-            ttl = await redis.ttl(key)
+            retry_after = await redis.ttl(key)
+            banned = await _register_violation(redis, client)
         except RedisError:
             logger.exception(
                 "Rate limiter '%s': Redis unavailable, request let through", self.scope
             )
             return
 
-        raise HTTPException(
-            429,
-            "Too many requests, try again later!",
-            # TTL < 1, gdy klucz właśnie wygasł; klient i tak powinien chwilę poczekać.
-            headers={"Retry-After": str(max(ttl, 1))},
-        )
+        raise _too_many_requests(_BAN_SECONDS if banned else retry_after)
 
 
 # Wspólny limit dla rejestracji kandydata i pracodawcy.

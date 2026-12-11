@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from redis.asyncio import Redis
 
 from app.api.routes import (
@@ -17,6 +17,7 @@ from app.api.routes import (
 )
 from app.config import settings
 from app.database import engine, init_db
+from app.rate_limit import check_ip_ban
 
 
 @asynccontextmanager
@@ -41,7 +42,13 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="JobBoard backend API", lifespan=lifespan, debug=settings.debug)
+app = FastAPI(
+    title="JobBoard backend API",
+    lifespan=lifespan,
+    debug=settings.debug,
+    # Zbanowane adresy IP (zob. app.rate_limit) są odrzucane na wszystkich endpointach.
+    dependencies=[Depends(check_ip_ban)],
+)
 
 app.include_router(health.router, prefix="/api/health", tags=["Health"])
 app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])

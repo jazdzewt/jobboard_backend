@@ -97,6 +97,15 @@ Jest: app/rate_limit.py, limit na IP z licznikami w Redisie (stałe okno,
 INCR + EXPIRE NX, IP jako HMAC), podpięty pod rejestrację
 (10 żądań / godzinę z jednego IP, wspólnie dla kandydata i pracodawcy).
 Gdy Redis nie działa: żądania przechodzą bez limitu (błąd w logach).
+Bany: każde 429 to wykroczenie (wspólny licznik dla wszystkich limiterów);
+3 wykroczenia w 24 h -> ban na całe API na 10 min (potem licznik od zera).
+
+- Odbanowanie przez admina: endpoint w admin.py, przyjmuje IP, liczy HMAC
+  (client_id) i usuwa klucz ban:<hmac> (oraz ratelimit:violations:<hmac>).
+- Biała lista IP, których nigdy nie banujemy (np. monitoring) - w config.py.
+  Zwłaszcza /api/health jest objęty banem.
+- Rozważyć, czy 3 odrzucone żądania to nie za mało: użytkownik, który po 429
+  ponowi formularz dwa razy, dostaje bana (stałe w app/rate_limit.py).
 
 - Logowanie: limiter na IP + osobny limit na e-mail (np. 5 nieudanych prób
   na 15 min). Sam limit na IP nie chroni przed zgadywaniem hasła z wielu IP.
