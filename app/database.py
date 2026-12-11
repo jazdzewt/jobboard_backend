@@ -34,6 +34,8 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
-    """Tworzy brakujące tabele na podstawie modeli dziedziczących po ``Base``."""
+    """Tworzy brakujące tabele na podstawie modeli z ``app.models.domain``."""
+    import app.models.domain  # noqa: F401  rejestruje modele w ``Base.metadata``
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -1,0 +1,372 @@
+"""Modele ORM (SQLAlchemy) tabel bazy danych."""
+
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any
+from uuid import UUID as PyUUID
+from uuid import uuid4
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
+
+from app.database import Base
+
+
+class UserRole(StrEnum):
+    """Rola użytkownika w serwisie."""
+
+    CANDIDATE = "candidate"
+    EMPLOYER = "employer"
+    ADMIN = "admin"
+
+
+class WorkMode(StrEnum):
+    """Tryb pracy w ofercie."""
+
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+    OFFICE = "office"
+
+
+class ContractType(StrEnum):
+    """Rodzaj umowy w ofercie."""
+
+    UOP = "uop"
+    B2B = "b2b"
+    ZLECENIE = "zlecenie"
+
+
+class SalaryPeriod(StrEnum):
+    """Okres, którego dotyczą widełki wynagrodzenia."""
+
+    HOUR = "hour"
+    MONTH = "month"
+    YEAR = "year"
+
+
+class JobOfferStatus(StrEnum):
+    """Stan oferty pracy."""
+
+    DRAFT = "draft"
+    ACTIVE = "active"
+    CLOSED = "closed"
+
+
+class ApplicationStatus(StrEnum):
+    """Stan aplikacji kandydata na ofertę."""
+
+    SUBMITTED = "submitted"
+    IN_REVIEW = "in_review"
+    REJECTED = "rejected"
+    ACCEPTED = "accepted"
+
+
+def _enum_column(enum_cls: type[StrEnum], name: str) -> Enum:
+    """Typ kolumny dla ``StrEnum``: w bazie ``VARCHAR`` z ograniczeniem ``CHECK``.
+
+    W bazie zapisywane są wartości (np. ``"in_review"``), a nie nazwy członków
+    enuma. Brak natywnego typu ``ENUM`` w Postgresie ułatwia dodawanie wartości.
+    """
+    return Enum(
+        enum_cls,
+        name=name,
+        native_enum=False,
+        create_constraint=True,
+        length=32,
+        values_callable=lambda cls: [member.value for member in cls],
+    )
+
+
+class UserEntity(Base):
+    """Konto użytkownika; ``id`` odpowiada ``user_uuid`` w module AI.
+
+    ``password_hash`` równe ``None`` oznacza konto logujące się tylko przez OAuth.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    # Zapisywany małymi literami (zob. ``normalize_email``), więc unikalność
+    # nie zależy od wielkości liter.
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    role: Mapped[UserRole] = mapped_column(_enum_column(UserRole, "user_role"), nullable=False)
+    is_blocked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    candidate_profile: Mapped["CandidateProfileEntity | None"] = relationship(
+        "CandidateProfileEntity",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    company: Mapped["CompanyEntity | None"] = relationship(
+        "CompanyEntity",
+        back_populates="owner",
+        uselist=False,
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    cv_file_list: Mapped[list["CVFileEntity"]] = relationship(
+        "CVFileEntity",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    application_list: Mapped[list["ApplicationEntity"]] = relationship(
+        "ApplicationEntity",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @validates("email")
+    def normalize_email(self, key: str, value: str) -> str:
+        """Zapisuje e-mail bez białych znaków na brzegach i małymi literami."""
+        return value.strip().lower()
+
+    def __repr__(self):
+        return f"<UserEntity(id={self.id}, email='{self.email}', role='{self.role}')>"
+
+
+class CandidateProfileEntity(Base):
+    """Profil kandydata, w relacji 1:1 z ``users`` (klucz główny to ``user_id``)."""
+
+    __tablename__ = "candidate_profiles"
+
+    user_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    first_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    last_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    preferred_city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    user: Mapped["UserEntity"] = relationship("UserEntity", back_populates="candidate_profile")
+
+    def __repr__(self):
+        return (
+            f"<CandidateProfileEntity(user_id={self.user_id}, "
+            f"name='{self.first_name} {self.last_name}')>"
+        )
+
+
+class CVFileEntity(Base):
+    """Plik CV kandydata; ``id`` odpowiada ``file_uuid`` w module AI.
+
+    Sam plik leży na dysku/MinIO pod ``storage_path``, w bazie są tylko metadane.
+    Wiersz powstaje dopiero po udanym ``/save`` w module AI (szkic istnieje tylko tam).
+    Indeks częściowy ``uq_cv_files_one_active_per_candidate`` gwarantuje, że
+    kandydat ma najwyżej jedno aktywne CV.
+    """
+
+    __tablename__ = "cv_files"
+    __table_args__ = (
+        Index(
+            "uq_cv_files_one_active_per_candidate",
+            "candidate_id",
+            unique=True,
+            postgresql_where=text("is_active"),
+        ),
+    )
+
+    id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    candidate_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_path: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Moment wyrażenia zgody z art. 22¹a Kodeksu pracy na przetwarzanie danych z CV.
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    candidate: Mapped["UserEntity"] = relationship("UserEntity", back_populates="cv_file_list")
+
+    def __repr__(self):
+        return f"<CVFileEntity(id={self.id}, filename='{self.filename}')>"
+
+
+class CompanyEntity(Base):
+    """Firma pracodawcy; ``id`` odpowiada ``company_uuid`` w module AI.
+
+    Każdy pracodawca ma najwyżej jedną firmę (``owner_user_id`` jest unikalne).
+    ``contact_email`` i ``city`` są wymagane przez obowiązek informacyjny RODO (art. 13).
+    """
+
+    __tablename__ = "companies"
+
+    id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    owner_user_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    contact_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    city: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    logo_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    nip: Mapped[str | None] = mapped_column(String(10), nullable=True)
+
+    owner: Mapped["UserEntity"] = relationship("UserEntity", back_populates="company")
+    offer_list: Mapped[list["JobOfferEntity"]] = relationship(
+        "JobOfferEntity",
+        back_populates="company",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @validates("contact_email")
+    def normalize_contact_email(self, key: str, value: str) -> str:
+        """Zapisuje e-mail kontaktowy bez białych znaków na brzegach i małymi literami."""
+        return value.strip().lower()
+
+    def __repr__(self):
+        return f"<CompanyEntity(id={self.id}, name='{self.name}')>"
+
+
+class JobOfferEntity(Base):
+    """Oferta pracy firmy; ``id`` odpowiada ``offer_uuid`` w module AI.
+
+    Widełki wynagrodzenia są wymagane (art. 18³ca Kodeksu pracy). ``city`` może
+    być puste tylko dla ofert zdalnych.
+    """
+
+    __tablename__ = "job_offers"
+    __table_args__ = (
+        CheckConstraint("salary_min >= 0", name="ck_job_offers_salary_min_non_negative"),
+        CheckConstraint("salary_min <= salary_max", name="ck_job_offers_salary_range"),
+        CheckConstraint(
+            "city IS NOT NULL OR work_mode = 'remote'", name="ck_job_offers_city_required"
+        ),
+        Index("ix_job_offers_status_expires_at", "status", "expires_at"),
+    )
+
+    id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    company_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+
+    work_mode: Mapped[WorkMode] = mapped_column(_enum_column(WorkMode, "work_mode"), nullable=False)
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    contract_type: Mapped[ContractType] = mapped_column(
+        _enum_column(ContractType, "contract_type"), nullable=False
+    )
+
+    salary_min: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    salary_max: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    salary_currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, default="PLN", server_default="PLN"
+    )
+    salary_period: Mapped[SalaryPeriod] = mapped_column(
+        _enum_column(SalaryPeriod, "salary_period"), nullable=False
+    )
+
+    status: Mapped[JobOfferStatus] = mapped_column(
+        _enum_column(JobOfferStatus, "job_offer_status"),
+        nullable=False,
+        default=JobOfferStatus.DRAFT,
+        server_default=JobOfferStatus.DRAFT.value,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Dodatkowe pytania formularza aplikacyjnego definiowane przez pracodawcę.
+    application_form: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    company: Mapped["CompanyEntity"] = relationship("CompanyEntity", back_populates="offer_list")
+    application_list: Mapped[list["ApplicationEntity"]] = relationship(
+        "ApplicationEntity",
+        back_populates="offer",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    def __repr__(self):
+        return f"<JobOfferEntity(id={self.id}, title='{self.title}')>"
+
+
+class ApplicationEntity(Base):
+    """Aplikacja kandydata na ofertę.
+
+    Kandydat może zaaplikować na daną ofertę tylko raz (FR-15). ``cv_file_id``
+    wskazuje CV wysłane z aplikacją, a ``match_score`` to wynik dopasowania
+    z modułu AI zapisany w chwili aplikowania.
+    """
+
+    __tablename__ = "applications"
+    __table_args__ = (
+        UniqueConstraint("offer_id", "candidate_id", name="uq_applications_offer_candidate"),
+    )
+
+    id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
+    offer_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("job_offers.id", ondelete="CASCADE"), nullable=False
+    )
+    candidate_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Bez ``ondelete`` (NO ACTION): CV wysłanego z aplikacją nie można usunąć, dopóki
+    # aplikacja istnieje, ale usunięcie użytkownika (kaskada na CV i aplikacje
+    # naraz) przechodzi, bo NO ACTION jest sprawdzane dopiero na końcu instrukcji.
+    cv_file_id: Mapped[PyUUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cv_files.id"), nullable=False
+    )
+
+    status: Mapped[ApplicationStatus] = mapped_column(
+        _enum_column(ApplicationStatus, "application_status"),
+        nullable=False,
+        default=ApplicationStatus.SUBMITTED,
+        server_default=ApplicationStatus.SUBMITTED.value,
+    )
+    # Odpowiedzi na pytania z ``JobOfferEntity.application_form``.
+    answers: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    match_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    applied_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    status_changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    offer: Mapped["JobOfferEntity"] = relationship(
+        "JobOfferEntity", back_populates="application_list"
+    )
+    candidate: Mapped["UserEntity"] = relationship("UserEntity", back_populates="application_list")
+    cv_file: Mapped["CVFileEntity"] = relationship("CVFileEntity")
+
+    def __repr__(self):
+        return (
+            f"<ApplicationEntity(id={self.id}, offer_id={self.offer_id}, status='{self.status}')>"
+        )
