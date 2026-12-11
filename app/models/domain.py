@@ -216,7 +216,7 @@ class CompanyEntity(Base):
     """Firma pracodawcy; ``id`` odpowiada ``company_uuid`` w module AI.
 
     Każdy pracodawca ma najwyżej jedną firmę (``owner_user_id`` jest unikalne).
-    ``contact_email`` i ``city`` są wymagane przez obowiązek informacyjny RODO (art. 13).
+    ``contact_email`` jest wymagany przez obowiązek informacyjny RODO (art. 13).
     """
 
     __tablename__ = "companies"
@@ -227,7 +227,7 @@ class CompanyEntity(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     contact_email: Mapped[str] = mapped_column(String(320), nullable=False)
-    city: Mapped[str] = mapped_column(String(100), nullable=False)
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     logo_path: Mapped[str | None] = mapped_column(String, nullable=True)
     nip: Mapped[str | None] = mapped_column(String(10), nullable=True)

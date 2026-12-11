@@ -1,0 +1,81 @@
+DO ZROBIENIA
+============
+
+1. Potwierdzanie adresu e-mail (wszyscy użytkownicy)
+----------------------------------------------------
+Cel: upewnić się, że użytkownik ma dostęp do skrzynki podanej przy rejestracji.
+
+- Model: dodać users.email_verified_at (DateTime, nullable).
+  NULL = adres niepotwierdzony.
+- Ustalić, czego nie może robić niepotwierdzony użytkownik
+  (np. publikować ofert, aplikować).
+- Token: podpisany (itsdangerous albo JWT, który i tak będzie przy logowaniu),
+  zawiera user_id, e-mail i czas wygaśnięcia (np. 24 h).
+  Bez osobnej tabeli; ponowne kliknięcie niczego nie psuje.
+  W tokenie e-mail, żeby po zmianie adresu stary link przestał działać.
+- Endpointy:
+  - POST /api/auth/verify-email          (body: token)
+  - POST /api/auth/resend-verification
+- Link w mailu prowadzi na stronę frontendu, która dopiero wysyła POST.
+  NIE potwierdzać przez sam GET: skanery poczty (Outlook, Gmail, antywirusy)
+  otwierają linki automatycznie i potwierdzałyby konta za użytkownika.
+- Wysyłka maili: SMTP (aiosmtplib) albo dostawca z API (Resend, Mailgun, SendGrid).
+- Lokalnie: Mailpit w docker-compose.yml (łapie wszystkie maile, ma podgląd w przeglądarce).
+- Testy: podmienić wysyłkę maili na atrapę.
+
+
+2. NIP pracodawcy wymagany i weryfikowany w rejestrze
+-----------------------------------------------------
+Cel: przy rejestracji pracodawcy sprawdzić, że firma o danym NIP istnieje i działa.
+
+- Schemat: nip w EmployerRegisterRequest staje się wymagany.
+- Model: companies.nip -> nullable=False, raczej unique=True
+  (jedna firma = jedno konto; brak kilku rekruterów z jednej firmy).
+  Na istniejącej bazie potrzebny ALTER TABLE.
+- Źródło danych: GUS REGON (BIR1), a nie Biała lista VAT.
+  - Biała lista obejmuje tylko zarejestrowanych podatników VAT. Mała firma
+    zwolniona z VAT, która nigdy się nie rejestrowała, w ogóle tam nie występuje.
+  - GUS REGON obejmuje wszystkie podmioty z REGON-em.
+  - GUS: SOAP, metoda DaneSzukajPodmioty (parametr nip), biblioteka Pythona: gusregon.
+  - Klucz produkcyjny trzeba zamówić w GUS (wg opisów bibliotek mailowo:
+    regon_bir@stat.gov.pl; potwierdzić na stronie GUS). Do testów jest
+    publiczny klucz z bazą testową.
+  - Jeśli jednak Biała lista: nowy adres https://wykazpodatnikowvat.mf.gov.pl/api/
+    (stary wl-api.mf.gov.pl działał do 1.12.2026), limit search: 100 zapytań/dzień
+    po max 30 NIP-ów, bez klucza.
+- Nowy moduł, np. app/registry.py: zapytanie o NIP, sprawdzenie, czy podmiot
+  istnieje i nie ma daty zakończenia działalności.
+- register_employer, przed zapisem:
+  - NIP nie istnieje / firma zlikwidowana -> 422
+  - rejestr nie odpowiada -> 503 (z timeoutem, jak w health checku)
+- Opcjonalnie: brać oficjalną nazwę firmy z rejestru zamiast wpisanej.
+- Testy: rejestr podmieniany na atrapę, jak baza.
+- Konsekwencja: rejestracja niemożliwa dla firm zagranicznych i osób prywatnych.
+
+
+3. Czy e-mail/konto należy do firmy z NIP-u
+-------------------------------------------
+Sam poprawny NIP dowodzi tylko, że firma istnieje, a nie że rejestrujący
+ją reprezentuje (każdy może wpisać NIP dużej firmy).
+
+Możliwości (od najprostszej):
+- Odrzucanie darmowych skrzynek w e-mailu pracodawcy (gmail.com, wp.pl,
+  onet.pl, o2.pl, interia.pl, ...). Uwaga: odetnie małe firmy używające Gmaila.
+- Porównanie domeny e-maila ze stroną www / e-mailem z raportu GUS REGON.
+  Te pola są często puste, więc tylko jako podpowiedź, nie twarda blokada.
+- Ręczna akceptacja pracodawcy przez admina (najpewniejsza, wymaga pracy człowieka).
+
+Proponowane połączenie:
+- potwierdzenie e-maila linkiem (pkt 1) dla wszystkich,
+- dla pracodawców: istniejący NIP z REGON (pkt 2)
+  + ręczna akceptacja admina przed pierwszą publikacją oferty,
+- zgodność domeny jako podpowiedź dla admina.
+
+
+Źródła
+------
+- API Wykazu podatników VAT: https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat.
+- Jak korzystać z wykazu:    https://www.gov.pl/web/kas/jak-korzystac-z-wykazu
+- REGON API (GUS):           https://api.stat.gov.pl/Home/RegonApi?lang=en
+- gusregon (PyPI):           https://pypi.org/project/gusregon/
+- gusex (opis klucza BIR1):  https://hex.pm/packages/gusex/1.2.0/files

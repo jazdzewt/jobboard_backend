@@ -3,3 +3,5 @@ uvicorn[standard]>=0.56
 pydantic-settings>=2.16
 sqlalchemy[asyncio]>=2.0,<2.1
 asyncpg>=0.32
+email-validator>=2.4
+pwdlib[argon2]>=0.4
