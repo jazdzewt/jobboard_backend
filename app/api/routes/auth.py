@@ -31,7 +31,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
 
     Raises:
         HTTPException: 401 przy złym e-mailu lub haśle,
-            403 gdy konto jest zablokowane, 422 przy niepoprawnych danych,
+            403, gdy konto jest zablokowane, 422 przy niepoprawnych danych,
             429 po przekroczeniu limitu prób logowania z jednego IP.
     """
     email = body.email.strip().lower()
@@ -61,7 +61,7 @@ async def me(user: UserEntity = Depends(get_current_user)):
     """Zwraca konto, do którego należy token z nagłówka ``Authorization``.
 
     Raises:
-        HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403 gdy konto
+        HTTPException: 401 bez tokenu lub przy nieważnym tokenie 403, gdy konto
             jest zablokowane.
     """
     return user

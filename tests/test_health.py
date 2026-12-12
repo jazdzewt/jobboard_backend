@@ -1,11 +1,14 @@
-"""Testy endpointu ``/api/health`` bez prawdziwej bazy danych i ClamAV."""
+"""Testy endpointu ``/api/health`` bez prawdziwej bazy, ClamAV, Redisa i SeaweedFS."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.routes import health as health_route
 from app.main import app
 
 client = TestClient(app)
+
+_CHECKS = ("database", "clamav", "redis", "storage")
 
 
 async def _ok(*_):
@@ -16,57 +19,31 @@ async def _fail(*_):
     raise ConnectionError("connection refused")
 
 
+def _patch_checks(monkeypatch, failing: str | None = None) -> None:
+    for name in _CHECKS:
+        monkeypatch.setattr(health_route, f"_check_{name}", _fail if name == failing else _ok)
+
+
 def test_all_ok_returns_200(monkeypatch) -> None:
-    monkeypatch.setattr(health_route, "_check_database", _ok)
-    monkeypatch.setattr(health_route, "_check_clamav", _ok)
-    monkeypatch.setattr(health_route, "_check_redis", _ok)
+    _patch_checks(monkeypatch)
 
     response = client.get("/api/health")
 
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok",
-        "checks": {"database": "ok", "clamav": "ok", "redis": "ok"},
+        "checks": dict.fromkeys(_CHECKS, "ok"),
     }
 
 
-def test_database_error_returns_503(monkeypatch) -> None:
-    monkeypatch.setattr(health_route, "_check_database", _fail)
-    monkeypatch.setattr(health_route, "_check_clamav", _ok)
-    monkeypatch.setattr(health_route, "_check_redis", _ok)
+@pytest.mark.parametrize("failing", _CHECKS)
+def test_single_failure_returns_503(monkeypatch, failing: str) -> None:
+    _patch_checks(monkeypatch, failing)
 
     response = client.get("/api/health")
 
     assert response.status_code == 503
     assert response.json() == {
         "status": "error",
-        "checks": {"database": "error: connection refused", "clamav": "ok", "redis": "ok"},
-    }
-
-
-def test_clamav_error_returns_503(monkeypatch) -> None:
-    monkeypatch.setattr(health_route, "_check_database", _ok)
-    monkeypatch.setattr(health_route, "_check_clamav", _fail)
-    monkeypatch.setattr(health_route, "_check_redis", _ok)
-
-    response = client.get("/api/health")
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "error",
-        "checks": {"database": "ok", "clamav": "error: connection refused", "redis": "ok"},
-    }
-
-
-def test_redis_error_returns_503(monkeypatch) -> None:
-    monkeypatch.setattr(health_route, "_check_database", _ok)
-    monkeypatch.setattr(health_route, "_check_clamav", _ok)
-    monkeypatch.setattr(health_route, "_check_redis", _fail)
-
-    response = client.get("/api/health")
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "error",
-        "checks": {"database": "ok", "clamav": "ok", "redis": "error: connection refused"},
+        "checks": dict.fromkeys(_CHECKS, "ok") | {failing: "error: connection refused"},
     }

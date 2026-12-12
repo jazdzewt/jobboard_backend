@@ -1,4 +1,4 @@
-"""Wspólne fixture'y testów: atrapy sesji bazy danych i Redisa podpinane pod zależności."""
+"""Wspólne fixture'y testów: atrapy bazy danych, Redisa i magazynu plików podpinane pod zależności."""
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -10,7 +10,7 @@ import pytest_asyncio
 from fakeredis import FakeAsyncRedis
 
 from app.database import get_db
-from app.dependencies import get_redis
+from app.dependencies import get_redis, get_storage
 from app.main import app
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.security import create_access_token
@@ -24,6 +24,15 @@ async def fake_redis() -> AsyncIterator[FakeAsyncRedis]:
     yield redis
     app.dependency_overrides.pop(get_redis, None)
     await redis.aclose()
+
+
+@pytest.fixture(autouse=True)
+def fake_storage() -> Iterator[MagicMock]:
+    """Atrapa magazynu plików, więc testy nie potrzebują SeaweedFS."""
+    storage = MagicMock()
+    app.dependency_overrides[get_storage] = lambda: storage
+    yield storage
+    app.dependency_overrides.pop(get_storage, None)
 
 
 def _fake_session(email_taken: bool) -> MagicMock:

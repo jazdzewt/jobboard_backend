@@ -174,7 +174,8 @@ class CandidateProfileEntity(Base):
 class CVFileEntity(Base):
     """Plik CV kandydata; ``id`` odpowiada ``file_uuid`` w module AI.
 
-    Sam plik leży na dysku/MinIO pod ``storage_path``, w bazie są tylko metadane.
+    Sam plik leży w SeaweedFS (``app.storage``) pod kluczem ``storage_path``,
+    w bazie są tylko metadane.
     Wiersz powstaje dopiero po udanym ``/save`` w module AI (szkic istnieje tylko tam).
     Indeks częściowy ``uq_cv_files_one_active_per_candidate`` gwarantuje, że
     kandydat ma najwyżej jedno aktywne CV.

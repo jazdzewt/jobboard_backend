@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.domain import UserEntity, UserRole
 from app.security import decode_access_token
+from app.storage import Storage
 
 # Odczytuje token z nagłówka ``Authorization: Bearer <token>``. ``auto_error=False``:
 # brak nagłówka obsługujemy sami, żeby zawsze zwracać 401 z ``WWW-Authenticate``.
@@ -24,6 +25,11 @@ _INVALID_TOKEN = HTTPException(
 def get_redis(request: Request) -> Redis:
     """Klient Redisa (liczniki limitera żądań), utworzony przy starcie aplikacji."""
     return request.app.state.redis
+
+
+def get_storage(request: Request) -> Storage:
+    """Klient magazynu plików (SeaweedFS), utworzony przy starcie aplikacji."""
+    return request.app.state.storage
 
 
 async def get_current_user(

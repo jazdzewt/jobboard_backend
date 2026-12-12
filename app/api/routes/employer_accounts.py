@@ -19,7 +19,9 @@ router = APIRouter()
     dependencies=[Depends(register_rate_limit)],
     summary="Założenie konta pracodawcy",
 )
-async def register_employer(body: EmployerRegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register_employer_account(
+    body: EmployerRegisterRequest, db: AsyncSession = Depends(get_db)
+):
     """Zakłada konto z rolą ``employer`` razem z firmą, w jednej transakcji.
 
     Raises:

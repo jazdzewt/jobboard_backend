@@ -7,3 +7,4 @@ email-validator>=2.4
 pwdlib[argon2]>=0.4
 redis>=6
 pyjwt>=2.10
+aiobotocore>=3.10

@@ -19,7 +19,7 @@ router = APIRouter()
     dependencies=[Depends(register_rate_limit)],
     summary="Założenie konta kandydata",
 )
-async def register_candidate(body: CandidateRegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register_user_account(body: CandidateRegisterRequest, db: AsyncSession = Depends(get_db)):
     """Zakłada konto z rolą ``candidate`` i tworzy profil kandydata.
 
     Rola jest ustawiana po stronie serwera, więc tym endpointem nie da się

@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
@@ -18,14 +19,18 @@ from app.api.routes import (
 from app.config import settings
 from app.database import engine, init_db
 from app.rate_limit import check_ip_ban
+from app.storage import StorageError, open_storage
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Zarządza cyklem życia aplikacji.
 
-    Przy starcie tworzy brakujące tabele i klienta Redisa (liczniki limitera żądań).
-    Przy zamknięciu zamyka klienta Redisa i pulę połączeń z bazą.
+    Przy starcie tworzy brakujące tabele, klienta Redisa (liczniki limitera żądań)
+    i klienta magazynu plików (SeaweedFS) razem z bucketem, jeśli go nie ma.
+    Przy zamknięciu zamyka klientów i pulę połączeń z bazą.
     """
     await init_db()
 
@@ -36,7 +41,16 @@ async def lifespan(app: FastAPI):
         socket_connect_timeout=settings.redis_timeout,
     )
 
-    yield
+    async with open_storage() as storage:
+        app.state.storage = storage
+        # Niedostępny magazyn nie blokuje startu: reszta API działa, a problem
+        # widać w /api/health. Bucket powstanie przy następnym starcie.
+        try:
+            await storage.ensure_bucket()
+        except StorageError:
+            logger.exception("File storage unavailable at startup, bucket not verified")
+
+        yield
 
     await app.state.redis.aclose()
     await engine.dispose()

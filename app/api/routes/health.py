@@ -1,4 +1,4 @@
-"""Endpoint health-check sprawdzający połączenie z bazą danych, ClamAV i Redisem."""
+"""Endpoint health-check sprawdzający bazę danych, ClamAV, Redisa i magazyn plików."""
 
 import asyncio
 
@@ -8,7 +8,8 @@ from sqlalchemy import text
 
 from app import antivirus
 from app.database import engine
-from app.dependencies import get_redis
+from app.dependencies import get_redis, get_storage
+from app.storage import Storage
 
 router = APIRouter()
 
@@ -31,6 +32,11 @@ async def _check_redis(redis: Redis):
     await redis.ping()
 
 
+async def _check_storage(storage: Storage):
+    """Sprawdza, czy SeaweedFS odpowiada i bucket na pliki istnieje."""
+    await storage.ping()
+
+
 async def _run_check(check) -> str:
     """Uruchamia sprawdzenie z limitem czasu ``TIMEOUT`` sekund.
 
@@ -47,23 +53,29 @@ async def _run_check(check) -> str:
 
 
 @router.get("", summary="Stan aplikacji i usług zależnych")
-async def health(response: Response, redis: Redis = Depends(get_redis)):
-    """Sprawdza równolegle połączenie z bazą danych, ClamAV i Redisem.
+async def health(
+    response: Response,
+    redis: Redis = Depends(get_redis),
+    storage: Storage = Depends(get_storage),
+):
+    """Sprawdza równolegle bazę danych, ClamAV, Redisa i magazyn plików.
 
     Zwraca ogólny status (``ok``/``error``) i wynik każdego sprawdzenia. Gdy
     którekolwiek sprawdzenie nie przejdzie, kod odpowiedzi to 503, żeby
     monitoring i orkiestratory mogły reagować na sam kod HTTP.
     """
-    database_status, clamav_status, redis_status = await asyncio.gather(
+    database_status, clamav_status, redis_status, storage_status = await asyncio.gather(
         _run_check(_check_database()),
         _run_check(_check_clamav()),
         _run_check(_check_redis(redis)),
+        _run_check(_check_storage(storage)),
     )
 
     checks = {
         "database": database_status,
         "clamav": clamav_status,
         "redis": redis_status,
+        "storage": storage_status,
     }
 
     all_ok = all(result == "ok" for result in checks.values())

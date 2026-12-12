@@ -13,6 +13,15 @@ class Settings(BaseSettings):
     clamav_port: int = 3310
     clamav_timeout: float = 30
 
+    # Magazyn plików SeaweedFS przez API zgodne z S3 (zob. app.storage).
+    s3_endpoint_url: str = "http://localhost:8333"
+    s3_region: str = "us-east-1"
+    s3_bucket: str = "jobboard-files"
+    s3_timeout: float = 10
+    # Klucze dostępu ustawiane w kontenerze SeaweedFS (docker-compose.yml) z tych samych zmiennych.
+    s3_access_key: SecretStr
+    s3_secret_key: SecretStr
+
     redis_url: str = "redis://localhost:6380/0"
     redis_timeout: float = 1
 
