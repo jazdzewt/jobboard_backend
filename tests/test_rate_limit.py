@@ -1,13 +1,17 @@
 """Testy limitu żądań i banów adresów IP na atrapie Redisa (``fakeredis``)."""
 
+import re
+
 import pytest
 from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
+from app.api.routes import health as health_route
 from app.main import app
 from app.rate_limit import (
     RateLimiter,
+    api_rate_limit,
     ban_key,
     check_ip_ban,
     client_id,
@@ -218,3 +222,51 @@ def test_banned_ip_is_rejected_on_every_endpoint(session) -> None:
         assert response.headers["Retry-After"] == str(BAN_SECONDS)
 
     session.commit.assert_not_awaited()
+
+
+# --- ogólny limit na całe API ---
+
+
+def test_api_rate_limit_covers_endpoints(monkeypatch) -> None:
+    monkeypatch.setattr(api_rate_limit, "limit", 2)
+    client = TestClient(app)
+
+    # Różne endpointy liczą się do jednego wspólnego limitu.
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/employer/accounts/company").status_code == 401
+    response = client.get("/api/auth/me")
+
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers
+
+
+def test_api_rate_limit_skips_health(monkeypatch) -> None:
+    async def ok(*_):
+        pass
+
+    for check in ("database", "clamav", "redis", "storage"):
+        monkeypatch.setattr(health_route, f"_check_{check}", ok)
+    monkeypatch.setattr(api_rate_limit, "limit", 1)
+    client = TestClient(app)
+
+    for _ in range(3):
+        assert client.get("/api/health").status_code == 200
+
+
+def test_every_endpoint_except_health_has_api_rate_limit(monkeypatch) -> None:
+    # Pilnuje, żeby nowy router nie został dodany bez ogólnego limitu. Przy limicie 0
+    # pierwsze żądanie dostaje 429, zanim zadziała logowanie czy walidacja danych.
+    monkeypatch.setattr(api_rate_limit, "limit", 0)
+    client = TestClient(app)
+
+    checked = 0
+    for path, methods in app.openapi()["paths"].items():
+        if path.startswith("/api/health"):
+            continue
+        url = re.sub(r"\{[^}]+\}", "00000000-0000-0000-0000-000000000000", path)
+        for method in methods:
+            response = client.request(method.upper(), url)
+            assert response.status_code == 429, f"{method.upper()} {path} has no api_rate_limit"
+            checked += 1
+
+    assert checked > 0

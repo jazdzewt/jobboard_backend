@@ -18,7 +18,7 @@ from app.api.routes import (
 )
 from app.config import settings
 from app.database import engine, init_db
-from app.rate_limit import check_ip_ban
+from app.rate_limit import api_rate_limit, check_ip_ban
 from app.storage import StorageError, open_storage
 from app.validators.blacklist_validator import BlacklistValidator
 
@@ -68,15 +68,38 @@ app = FastAPI(
     dependencies=[Depends(check_ip_ban)],
 )
 
+# Health bez ogólnego limitu: odpytuje go monitoring, często z jednego adresu.
 app.include_router(health.router, prefix="/api/health", tags=["Health"])
-app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])
-app.include_router(accounts.router, prefix="/api/accounts", tags=["Accounts"])
+
+# Ogólny limit żądań z jednego IP (zob. app.rate_limit) dla wszystkich pozostałych routerów.
+# Nowy router też trzeba dodać z ``dependencies=_rate_limited``.
+_rate_limited = [Depends(api_rate_limit)]
+
+app.include_router(auth.router, prefix="/api/auth", tags=["Auth"], dependencies=_rate_limited)
 app.include_router(
-    employer_accounts.router, prefix="/api/employer/accounts", tags=["Employer accounts"]
+    accounts.router, prefix="/api/accounts", tags=["Accounts"], dependencies=_rate_limited
 )
-app.include_router(offers.router, prefix="/api/offers", tags=["Offers"])
-app.include_router(employer_offers.router, prefix="/api/employer/offers", tags=["Employer offers"])
-app.include_router(applications.router, prefix="/api/applications", tags=["Applications"])
-app.include_router(cvs.router, prefix="/api/cvs", tags=["CVs"])
-app.include_router(constants.router, prefix="/api/constants", tags=["Constants"])
-app.include_router(admin.router, prefix="/api/admin", tags=["Admin"])
+app.include_router(
+    employer_accounts.router,
+    prefix="/api/employer/accounts",
+    tags=["Employer accounts"],
+    dependencies=_rate_limited,
+)
+app.include_router(offers.router, prefix="/api/offers", tags=["Offers"], dependencies=_rate_limited)
+app.include_router(
+    employer_offers.router,
+    prefix="/api/employer/offers",
+    tags=["Employer offers"],
+    dependencies=_rate_limited,
+)
+app.include_router(
+    applications.router,
+    prefix="/api/applications",
+    tags=["Applications"],
+    dependencies=_rate_limited,
+)
+app.include_router(cvs.router, prefix="/api/cvs", tags=["CVs"], dependencies=_rate_limited)
+app.include_router(
+    constants.router, prefix="/api/constants", tags=["Constants"], dependencies=_rate_limited
+)
+app.include_router(admin.router, prefix="/api/admin", tags=["Admin"], dependencies=_rate_limited)

@@ -264,6 +264,11 @@ class CompanyEntity(Base):
         """Zapisuje e-mail kontaktowy bez białych znaków na brzegach i małymi literami."""
         return value.strip().lower()
 
+    @property
+    def has_logo(self) -> bool:
+        """Czy firma ma logo; sprawdzane po typie MIME, bez wczytywania obrazka."""
+        return self.logo_content_type is not None
+
     def __repr__(self):
         return f"<CompanyEntity(id={self.id}, name='{self.name}')>"
 

@@ -1,18 +1,27 @@
-"""Endpointy kont pracodawców."""
+"""Endpointy kont pracodawców: rejestracja, usuwanie konta i profil firmy (dane, opis, logo)."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.validation import validate_text
+from app.api.validation import ensure_no_virus, read_logo, validate_text
 from app.database import get_db
 from app.dependencies import get_blacklist_validator, require_role
 from app.models.domain import CompanyEntity, UserEntity, UserRole
-from app.models.schemas import DeleteAccountRequest, EmployerRegisterRequest, UserResponse
-from app.rate_limit import delete_account_rate_limit, register_rate_limit
+from app.models.schemas import (
+    CompanyResponse,
+    CompanyUpdateRequest,
+    DeleteAccountRequest,
+    EmployerRegisterRequest,
+    UserResponse,
+)
+from app.rate_limit import delete_account_rate_limit, register_rate_limit, upload_rate_limit
 from app.services.accounts import build_user, commit_new_account, delete_account
+from app.services.companies import get_own_company
 from app.validators.base import InputValidator
 
 router = APIRouter()
+
+_employer = require_role(UserRole.EMPLOYER)
 
 
 @router.post(
@@ -56,7 +65,7 @@ async def register_employer_account(
 )
 async def delete_employer_account(
     body: DeleteAccountRequest,
-    user: UserEntity = Depends(require_role(UserRole.EMPLOYER)),
+    user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
 ):
     """Usuwa konto zalogowanego pracodawcy razem z firmą, jej ofertami i aplikacjami na nie.
@@ -71,3 +80,123 @@ async def delete_employer_account(
     await delete_account(db, user, body.password)
 
     return "Account successfully deleted!"
+
+
+# --- profil firmy ---
+
+
+@router.get("/company", response_model=CompanyResponse, summary="Profil własnej firmy")
+async def get_company(user: UserEntity = Depends(_employer), db: AsyncSession = Depends(get_db)):
+    """Zwraca profil firmy zalogowanego pracodawcy (bez samego logo).
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy.
+    """
+    return await get_own_company(db, user)
+
+
+@router.patch("/company", response_model=CompanyResponse, summary="Zmiana profilu własnej firmy")
+async def update_company(
+    body: CompanyUpdateRequest,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    blacklist_validator: InputValidator = Depends(get_blacklist_validator),
+):
+    """Zmienia podane pola profilu firmy; pominięte pola zostają bez zmian.
+
+    Nazwa, miasto i opis są sprawdzane z blacklistą słów.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy,
+            422 przy niepoprawnych danych albo słowie z blacklisty.
+    """
+    changes = body.model_dump(exclude_unset=True)
+    for field in ("name", "city", "description"):
+        if changes.get(field):
+            validate_text(changes[field], blacklist_validator)
+
+    company = await get_own_company(db, user)
+    for field, value in changes.items():
+        setattr(company, field, value)
+    await db.commit()
+
+    return company
+
+
+@router.put(
+    "/company/logo",
+    response_model=CompanyResponse,
+    dependencies=[Depends(upload_rate_limit)],
+    summary="Wgranie logo własnej firmy",
+)
+async def upload_company_logo(
+    file: UploadFile,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Zapisuje logo firmy (PNG, JPEG albo WebP), zastępując poprzednie.
+
+    Typ pliku jest rozpoznawany po zawartości, a nie po nagłówku od klienta.
+    Plik jest skanowany przez ClamAV przed zapisem; gdy antywirus nie działa,
+    logo nie jest przyjmowane.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy,
+            413 przy za dużym pliku, 415 przy niedozwolonym typie, 422 przy pustym
+            pliku albo wykrytym zagrożeniu, 429 po przekroczeniu limitu wgrywania,
+            503, gdy antywirus jest niedostępny.
+    """
+    data, content_type = await read_logo(file)
+    await ensure_no_virus(data)
+
+    company = await get_own_company(db, user)
+    company.logo = data
+    company.logo_content_type = content_type
+    await db.commit()
+
+    return company
+
+
+@router.get(
+    "/company/logo",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}, "image/jpeg": {}, "image/webp": {}}}},
+    summary="Logo własnej firmy",
+)
+async def get_company_logo(
+    user: UserEntity = Depends(_employer), db: AsyncSession = Depends(get_db)
+):
+    """Zwraca logo firmy jako obrazek.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy nie ma firmy albo logo.
+    """
+    company = await get_own_company(db, user, with_logo=True)
+    if company.logo is None or company.logo_content_type is None:
+        raise HTTPException(404, "Logo not found!")
+
+    return Response(
+        content=company.logo,
+        media_type=company.logo_content_type,
+        # nosniff: przeglądarka nie zgaduje typu, więc nie potraktuje pliku jak HTML/skryptu.
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"},
+    )
+
+
+@router.delete(
+    "/company/logo", response_model=CompanyResponse, summary="Usunięcie logo własnej firmy"
+)
+async def delete_company_logo(
+    user: UserEntity = Depends(_employer), db: AsyncSession = Depends(get_db)
+):
+    """Usuwa logo firmy. Gdy firma nie ma logo, nic się nie dzieje.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy.
+    """
+    company = await get_own_company(db, user)
+    company.logo = None
+    company.logo_content_type = None
+    await db.commit()
+
+    return company

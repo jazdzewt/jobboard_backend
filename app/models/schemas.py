@@ -11,10 +11,17 @@ from pydantic import (
     EmailStr,
     Field,
     StringConstraints,
+    model_validator,
 )
 
 from app.models.domain import UserRole
-from app.resources.constants import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
+from app.resources.constants import (
+    COMPANY_CITY_MAX_LENGTH,
+    COMPANY_DESCRIPTION_MAX_LENGTH,
+    COMPANY_NAME_MAX_LENGTH,
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
+)
 
 _NIP_WEIGHTS = (6, 5, 7, 2, 3, 4, 5, 6, 7)
 
@@ -39,6 +46,18 @@ def _validate_nip(value: str) -> str:
 Password = Annotated[str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Nip = Annotated[str, AfterValidator(_validate_nip)]
+CompanyName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=COMPANY_NAME_MAX_LENGTH)
+]
+City = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=COMPANY_CITY_MAX_LENGTH)
+]
+CompanyDescription = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=COMPANY_DESCRIPTION_MAX_LENGTH
+    ),
+]
 
 
 class CandidateRegisterRequest(BaseModel):
@@ -61,9 +80,7 @@ class EmployerRegisterRequest(BaseModel):
 
     email: EmailStr
     password: Password
-    company_name: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
-    ]
+    company_name: CompanyName
     # Wymagane przez obowiązek informacyjny RODO (art. 13).
     contact_email: EmailStr
     nip: Nip | None = None
@@ -99,3 +116,38 @@ class DeleteAccountRequest(BaseModel):
     """Potwierdzenie usunięcia konta aktualnym hasłem."""
 
     password: Annotated[str, Field(max_length=PASSWORD_MAX_LENGTH)]
+
+
+class CompanyResponse(BaseModel):
+    """Profil firmy pracodawcy. Samo logo pobiera się osobno (``GET .../logo``)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    contact_email: str
+    city: str | None
+    description: str | None
+    nip: str | None
+    has_logo: bool
+
+
+class CompanyUpdateRequest(BaseModel):
+    """Częściowa zmiana profilu firmy.
+
+    Pominięte pola zostają bez zmian. ``null`` czyści ``city`` i ``description``;
+    ``name`` i ``contact_email`` są wymagane, więc nie da się ich wyczyścić.
+    NIP-u nie zmienia się tym endpointem.
+    """
+
+    name: CompanyName | None = None
+    contact_email: EmailStr | None = None
+    city: City | None = None
+    description: CompanyDescription | None = None
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self) -> "CompanyUpdateRequest":
+        for field in ("name", "contact_email"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self

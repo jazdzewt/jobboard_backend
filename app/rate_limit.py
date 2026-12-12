@@ -37,6 +37,8 @@ from redis.exceptions import RedisError
 from app.config import settings
 from app.dependencies import get_redis
 from app.resources.constants import (
+    API_RATE_LIMIT,
+    API_RATE_WINDOW_SECONDS,
     BAN_SECONDS,
     BAN_THRESHOLD,
     DELETE_ACCOUNT_RATE_LIMIT,
@@ -45,6 +47,8 @@ from app.resources.constants import (
     LOGIN_RATE_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT,
     REGISTER_RATE_WINDOW_SECONDS,
+    UPLOAD_RATE_LIMIT,
+    UPLOAD_RATE_WINDOW_SECONDS,
     VIOLATION_WINDOW_SECONDS,
 )
 
@@ -156,6 +160,11 @@ class RateLimiter:
         raise _too_many_requests(BAN_SECONDS if banned else retry_after)
 
 
+# Ogólny limit na całe API, podpinany w ``app.main`` do wszystkich routerów poza health.
+api_rate_limit = RateLimiter(
+    scope="api", limit=API_RATE_LIMIT, window_seconds=API_RATE_WINDOW_SECONDS
+)
+
 # Wspólny limit dla rejestracji kandydata i pracodawcy.
 register_rate_limit = RateLimiter(
     scope="register", limit=REGISTER_RATE_LIMIT, window_seconds=REGISTER_RATE_WINDOW_SECONDS
@@ -171,4 +180,9 @@ delete_account_rate_limit = RateLimiter(
     scope="delete_account",
     limit=DELETE_ACCOUNT_RATE_LIMIT,
     window_seconds=DELETE_ACCOUNT_RATE_WINDOW_SECONDS,
+)
+
+# Wgrywanie plików skanowanych przez ClamAV (logo firmy).
+upload_rate_limit = RateLimiter(
+    scope="upload", limit=UPLOAD_RATE_LIMIT, window_seconds=UPLOAD_RATE_WINDOW_SECONDS
 )

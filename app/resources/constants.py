@@ -10,6 +10,12 @@ PASSWORD_MIN_LENGTH = 8
 # Argon2 zajmowałoby dużo czasu.
 PASSWORD_MAX_LENGTH = 128
 
+# --- Profil firmy ---
+
+COMPANY_NAME_MAX_LENGTH = 255
+COMPANY_CITY_MAX_LENGTH = 100
+COMPANY_DESCRIPTION_MAX_LENGTH = 5000
+
 # --- Logo firmy (przechowywane w bazie, companies.logo) ---
 
 # Duże obrazy w bazie spowalniają kopie zapasowe i zapytania, a logo i tak jest małe.
@@ -24,6 +30,12 @@ ACCESS_TOKEN_MINUTES = 60
 
 # --- Limity żądań z jednego IP (zob. app.rate_limit) ---
 
+# Ogólny limit na całe API (bez /api/health), wspólny dla wszystkich endpointów.
+# Hojny, bo jeden adres IP często współdzieli wiele osób (uczelnia, biuro).
+# Endpointy z własnym limitem podlegają obu.
+API_RATE_LIMIT = 100
+API_RATE_WINDOW_SECONDS = 60
+
 # Rejestracja kandydata i pracodawcy (wspólny limit).
 REGISTER_RATE_LIMIT = 10
 REGISTER_RATE_WINDOW_SECONDS = 60 * 60
@@ -35,6 +47,11 @@ LOGIN_RATE_WINDOW_SECONDS = 15 * 60
 # Usuwanie konta (potwierdzane hasłem, więc limit utrudnia jego zgadywanie).
 DELETE_ACCOUNT_RATE_LIMIT = 5
 DELETE_ACCOUNT_RATE_WINDOW_SECONDS = 15 * 60
+
+# Wgrywanie plików (logo firmy). Każdy plik jest skanowany przez ClamAV, więc limit
+# chroni antywirusa przed zalaniem żądaniami.
+UPLOAD_RATE_LIMIT = 20
+UPLOAD_RATE_WINDOW_SECONDS = 60 * 60
 
 # --- Bany IP (zob. app.rate_limit) ---
 
