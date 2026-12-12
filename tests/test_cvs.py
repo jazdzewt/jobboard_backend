@@ -1,7 +1,6 @@
 """Testy dodawania CV (``/api/cvs/process`` i ``/save``) bez bazy, ClamAV, SeaweedFS i modułu AI."""
 
 import json
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
@@ -13,7 +12,6 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app import antivirus
 from app.ai_module_client import AIServiceError, AIServiceResponseError
-from app.dependencies import get_ai_module_client
 from app.main import app
 from app.models.domain import CVFileEntity, UserEntity, UserRole
 from app.resources.constants import CV_DRAFT_TTL_SECONDS, MAX_CV_BYTES
@@ -29,21 +27,14 @@ SAVE_BODY = {"job_categories": ["Backend"], "skills": ["Python", "SQL"], "experi
 
 
 @pytest.fixture
-def ai() -> Iterator[MagicMock]:
-    """Atrapa klienta modułu AI; domyślnie przyjmuje CV i zwraca szkic atrybutów."""
-    mock = MagicMock()
-    mock.process_cv = AsyncMock(
-        return_value={
-            "job_categories": ["Backend"],
-            "skills": ["Python"],
-            "experience": None,
-        }
-    )
-    mock.save_cv = AsyncMock(return_value={"status": "CV added to the queue!"})
-    mock.delete_cv = AsyncMock()
-    app.dependency_overrides[get_ai_module_client] = lambda: mock
-    yield mock
-    app.dependency_overrides.pop(get_ai_module_client, None)
+def ai(fake_ai_module_client) -> MagicMock:
+    """Atrapa modułu AI, która zwraca szkic atrybutów z CV."""
+    fake_ai_module_client.process_cv.return_value = {
+        "job_categories": ["Backend"],
+        "skills": ["Python"],
+        "experience": None,
+    }
+    return fake_ai_module_client
 
 
 @pytest.fixture
@@ -56,7 +47,6 @@ def scan(monkeypatch) -> AsyncMock:
 
 @pytest.fixture
 def storage(fake_storage) -> MagicMock:
-    fake_storage.put = AsyncMock()
     return fake_storage
 
 

@@ -114,6 +114,35 @@ class Storage:
         except (ClientError, BotoCoreError) as e:
             raise StorageError(f"storage error: {e}") from e
 
+    async def delete_prefix(self, prefix: str) -> int:
+        """Usuwa wszystkie pliki, których klucz zaczyna się od ``prefix``.
+
+        Pliki są usuwane pojedynczo (``DeleteObject``), a nie zbiorczo
+        (``DeleteObjects``), bo zbiorcze usuwanie wymaga sum kontrolnych, których
+        nie każdy magazyn zgodny z S3 obsługuje. Prefiks powinien kończyć się ``/``,
+        żeby np. ``cvs/1`` nie objął też ``cvs/10/...``.
+
+        Returns:
+            Liczba usuniętych plików.
+
+        Raises:
+            StorageError: Gdy listowanie albo usuwanie się nie powiodło (część plików
+                mogła już zostać usunięta; ponowne wywołanie usunie resztę).
+        """
+        deleted = 0
+        request: dict[str, str] = {"Bucket": self._bucket, "Prefix": prefix}
+        try:
+            while True:
+                page = await self._client.list_objects_v2(**request)
+                for item in page.get("Contents", []):
+                    await self._client.delete_object(Bucket=self._bucket, Key=item["Key"])
+                    deleted += 1
+                if not page.get("IsTruncated"):
+                    return deleted
+                request["ContinuationToken"] = page["NextContinuationToken"]
+        except (ClientError, BotoCoreError) as e:
+            raise StorageError(f"storage error: {e}") from e
+
 
 @asynccontextmanager
 async def open_storage() -> AsyncGenerator[Storage]:

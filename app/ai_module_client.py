@@ -120,6 +120,22 @@ class AIModuleClient:
             "DELETE", f"/cvs/delete/{file_uuid}", data={"user_uuid": str(user_uuid)}
         )
 
+    async def delete_all_cvs(self, user_uuid: UUID) -> None:
+        """Usuwa wszystkie CV użytkownika z modułu AI (``DELETE /cvs/delete_all/{user_uuid}``).
+
+        Moduł AI usuwa razem z CV powiązania ze skillami i wyniki dopasowań.
+        Gdy użytkownik nie ma tam żadnego CV (404), nie ma czego usuwać i to nie jest błąd.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy odrzucił żądanie z innym kodem niż 404.
+        """
+        try:
+            await self._request("DELETE", f"/cvs/delete_all/{user_uuid}")
+        except AIServiceResponseError as e:
+            if e.status_code != 404:
+                raise
+
 
 @asynccontextmanager
 async def connect_ai_module_client() -> AsyncGenerator[AIModuleClient]:

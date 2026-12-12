@@ -3,9 +3,15 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai_module_client import AIModuleClient
 from app.api.validation import validate_text
 from app.database import get_db
-from app.dependencies import get_blacklist_validator, require_role
+from app.dependencies import (
+    get_ai_module_client,
+    get_blacklist_validator,
+    get_storage,
+    require_role,
+)
 from app.models.domain import CandidateProfileEntity, UserEntity, UserRole
 from app.models.schemas import (
     CandidateProfileResponse,
@@ -15,8 +21,9 @@ from app.models.schemas import (
     UserResponse,
 )
 from app.rate_limit import delete_account_rate_limit, register_rate_limit
-from app.services.accounts import build_user, commit_new_account, delete_account
-from app.services.candidates import get_own_profile
+from app.services.accounts import build_user, commit_new_account
+from app.services.candidates import delete_candidate_account, get_own_profile
+from app.storage import Storage
 from app.validators.base import InputValidator
 
 router = APIRouter()
@@ -68,17 +75,22 @@ async def delete_user_account(
     body: DeleteAccountRequest,
     user: UserEntity = Depends(_candidate),
     db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+    storage: Storage = Depends(get_storage),
 ):
-    """Usuwa konto zalogowanego kandydata razem z profilem, plikami CV (metadanymi) i aplikacjami.
+    """Usuwa konto zalogowanego kandydata razem ze wszystkimi jego danymi.
 
-    Usuwane jest zawsze konto z tokenu (nie da się wskazać innego), a dodatkowo
-    trzeba podać aktualne hasło, żeby przejęty token nie wystarczył.
+    Znikają: profil, aplikacje, CV w module AI (z wynikami dopasowań), metadane CV
+    w bazie i pliki CV w magazynie. Usuwane jest zawsze konto z tokenu (nie da się
+    wskazać innego), a dodatkowo trzeba podać aktualne hasło, żeby przejęty token
+    nie wystarczył.
 
     Raises:
         HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403 przy złym
-            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób.
+            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób,
+            502/503, gdy moduł AI nie działa (konto nie zostaje wtedy usunięte).
     """
-    await delete_account(db, user, body.password)
+    await delete_candidate_account(db, user, body.password, ai_module_client, storage)
 
     return "Account successfully deleted!"
 

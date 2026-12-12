@@ -86,3 +86,35 @@ async def test_connection_error_raises_service_error() -> None:
 
     with pytest.raises(AIServiceError):
         await _client(handler).process_cv(uuid4(), uuid4(), "cv.pdf", b"%PDF-")
+
+
+@pytest.mark.asyncio
+async def test_delete_all_cvs_calls_delete_all() -> None:
+    user_uuid = uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="2 files successfully deleted!")
+
+    await _client(handler).delete_all_cvs(user_uuid)
+
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == f"/cvs/delete_all/{user_uuid}"
+
+
+@pytest.mark.asyncio
+async def test_delete_all_cvs_without_cvs_is_not_an_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "Files not found!"})
+
+    await _client(handler).delete_all_cvs(uuid4())
+
+
+@pytest.mark.asyncio
+async def test_delete_all_cvs_server_error_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"detail": "Internal Server Error"})
+
+    with pytest.raises(AIServiceResponseError):
+        await _client(handler).delete_all_cvs(uuid4())

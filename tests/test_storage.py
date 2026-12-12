@@ -100,3 +100,51 @@ async def test_delete_removes_object() -> None:
     await storage.delete("cv/1.pdf")
 
     client.delete_object.assert_awaited_once_with(Bucket=BUCKET, Key="cv/1.pdf")
+
+
+@pytest.mark.asyncio
+async def test_delete_prefix_removes_all_pages() -> None:
+    storage, client = _storage(
+        list_objects_v2=AsyncMock(
+            side_effect=[
+                {
+                    "Contents": [{"Key": "cvs/u/1.pdf"}, {"Key": "cvs/u/2.pdf"}],
+                    "IsTruncated": True,
+                    "NextContinuationToken": "next",
+                },
+                {"Contents": [{"Key": "cvs/u/3.pdf"}], "IsTruncated": False},
+            ]
+        ),
+        delete_object=AsyncMock(),
+    )
+
+    assert await storage.delete_prefix("cvs/u/") == 3
+
+    assert client.list_objects_v2.await_args_list[1].kwargs == {
+        "Bucket": BUCKET,
+        "Prefix": "cvs/u/",
+        "ContinuationToken": "next",
+    }
+    deleted = [call.kwargs["Key"] for call in client.delete_object.await_args_list]
+    assert deleted == ["cvs/u/1.pdf", "cvs/u/2.pdf", "cvs/u/3.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_delete_prefix_with_no_files_returns_zero() -> None:
+    storage, client = _storage(
+        list_objects_v2=AsyncMock(return_value={"KeyCount": 0, "IsTruncated": False}),
+        delete_object=AsyncMock(),
+    )
+
+    assert await storage.delete_prefix("cvs/u/") == 0
+    client.delete_object.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delete_prefix_error_raises_storage_error() -> None:
+    storage, _ = _storage(
+        list_objects_v2=AsyncMock(side_effect=EndpointConnectionError(endpoint_url="x"))
+    )
+
+    with pytest.raises(StorageError):
+        await storage.delete_prefix("cvs/u/")

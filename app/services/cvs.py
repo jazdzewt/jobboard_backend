@@ -37,6 +37,11 @@ def _draft_key(file_uuid: UUID) -> str:
     return f"cv_upload:{file_uuid}"
 
 
+def _storage_prefix(user_id: UUID) -> str:
+    """Prefiks kluczy plików CV kandydata w magazynie (``cvs/{user_id}/``)."""
+    return f"cvs/{user_id}/"
+
+
 def clean_filename(filename: str | None) -> str:
     """Zostawia samą nazwę pliku (bez ścieżki) przyciętą do długości kolumny.
 
@@ -93,7 +98,7 @@ async def process_cv(
     with _ai_errors():
         draft = await ai_module_client.process_cv(user.id, file_uuid, filename, data)
 
-    storage_path = f"cvs/{user.id}/{file_uuid}.pdf"
+    storage_path = f"{_storage_prefix(user.id)}{file_uuid}.pdf"
     try:
         await storage.put(storage_path, data, "application/pdf")
     except StorageError:
@@ -226,3 +231,28 @@ async def _delete_from_ai(ai_module_client: AIModuleClient, user_id: UUID, file_
         await ai_module_client.delete_cv(user_id, file_uuid)
     except AIServiceError:
         logger.exception("Could not delete CV %s from AI service, data is out of sync", file_uuid)
+
+
+async def delete_all_from_ai_module(ai_module_client: AIModuleClient, user_id: UUID) -> None:
+    """Usuwa wszystkie CV kandydata z modułu AI (z dopasowaniami), np. przed usunięciem konta.
+
+    Raises:
+        HTTPException: 503, gdy moduł AI jest niedostępny, 502 przy jego błędzie.
+    """
+    with _ai_errors():
+        await ai_module_client.delete_all_cvs(user_id)
+
+
+async def delete_all_files(storage: Storage, user_id: UUID) -> None:
+    """Usuwa z magazynu wszystkie pliki CV kandydata, też te z niezatwierdzonych szkiców.
+
+    Wywoływane po usunięciu konta z bazy, więc błąd jest tylko logowany: konta już
+    nie ma i nie da się zwrócić błędu, który kandydat mógłby naprawić ponowieniem.
+    """
+    prefix = _storage_prefix(user_id)
+    try:
+        deleted = await storage.delete_prefix(prefix)
+    except StorageError:
+        logger.exception("Could not delete CV files under %s, files left in storage", prefix)
+        return
+    logger.info("Deleted %d CV files under %s", deleted, prefix)

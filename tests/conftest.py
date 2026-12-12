@@ -1,4 +1,4 @@
-"""Wspólne fixture'y testów: atrapy bazy danych, Redisa i magazynu plików podpinane pod zależności."""
+"""Wspólne fixture'y testów: atrapy bazy, Redisa, magazynu plików i modułu AI podpinane pod zależności."""
 
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -10,7 +10,12 @@ import pytest_asyncio
 from fakeredis import FakeAsyncRedis
 
 from app.database import get_db
-from app.dependencies import get_blacklist_validator, get_redis, get_storage
+from app.dependencies import (
+    get_ai_module_client,
+    get_blacklist_validator,
+    get_redis,
+    get_storage,
+)
 from app.main import app
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.tokens import create_access_token
@@ -45,9 +50,24 @@ def blacklist(tmp_path) -> Iterator[BlacklistValidator]:
 def fake_storage() -> Iterator[MagicMock]:
     """Atrapa magazynu plików, więc testy nie potrzebują SeaweedFS."""
     storage = MagicMock()
+    storage.put = AsyncMock()
+    storage.delete_prefix = AsyncMock(return_value=0)
     app.dependency_overrides[get_storage] = lambda: storage
     yield storage
     app.dependency_overrides.pop(get_storage, None)
+
+
+@pytest.fixture(autouse=True)
+def fake_ai_module_client() -> Iterator[MagicMock]:
+    """Atrapa klienta modułu AI, więc testy nie potrzebują działającego modułu AI."""
+    ai_module_client = MagicMock()
+    ai_module_client.process_cv = AsyncMock(return_value={})
+    ai_module_client.save_cv = AsyncMock(return_value={"status": "CV added to the queue!"})
+    ai_module_client.delete_cv = AsyncMock()
+    ai_module_client.delete_all_cvs = AsyncMock()
+    app.dependency_overrides[get_ai_module_client] = lambda: ai_module_client
+    yield ai_module_client
+    app.dependency_overrides.pop(get_ai_module_client, None)
 
 
 def _fake_session(email_taken: bool) -> MagicMock:

@@ -136,19 +136,25 @@ w app/dependencies.py, limit 10 prób logowania / 15 min z jednego IP.
 
 8. Usuwanie konta: dalsze kroki
 -------------------------------
-Jest: DELETE /api/accounts/me i DELETE /api/employer/accounts/me (token + hasło),
-baza usuwa kaskadowo profil/firmę, oferty, CV (metadane) i aplikacje.
+Jest: DELETE /api/accounts/delete i DELETE /api/employer/accounts/delete
+(token + hasło), baza usuwa kaskadowo profil/firmę, oferty, CV (metadane)
+i aplikacje. Wydane tokeny usuniętego konta przestają działać od razu
+(get_current_user nie znajduje użytkownika -> 401).
 
-- Dane w module AI: przy usuwaniu kandydata wywołać /cvs/delete_all/{user_uuid},
-  przy usuwaniu pracodawcy usunąć jego oferty (company_uuid). Inaczej zostają tam
-  zanonimizowane CV/oferty i wyniki dopasowań (RODO: prawo do usunięcia danych).
-- Pliki CV w SeaweedFS (storage_path) - baza usuwa tylko wiersze, pliki
-  trzeba skasować osobno (najlepiej po commicie). Logo firmy jest w bazie,
-  więc znika razem z firmą.
+Kandydat (zrobione, app/services/candidates.py: delete_candidate_account):
+hasło -> /cvs/delete_all/{user_uuid} w module AI (przed bazą; gdy AI nie działa,
+503 i konto zostaje) -> baza -> pliki cvs/{user_id}/ w SeaweedFS (po commicie,
+błąd tylko w logach).
+
+Zostało:
+- Pracodawca: gdy oferty zaczną trafiać do modułu AI, przed usunięciem konta
+  wywołać /offers/delete_all/{company_uuid} (tak samo jak dla kandydata).
 - Usunięcie pracodawcy kasuje też aplikacje kandydatów na jego oferty -
   rozważyć powiadomienie kandydatów albo zamknięcie ofert zamiast kasowania.
-- Wydane tokeny usuniętego konta przestają działać od razu (get_current_user
-  nie znajduje użytkownika -> 401).
+- Luka przy kandydacie: /cvs/save i zaraz potem usunięcie konta - worker modułu AI
+  może zapisać CV już po delete_all. Tak samo plik z /process w trakcie usuwania
+  może trafić do SeaweedFS po delete_prefix. Domknie to sprzątanie z pkt 10.
+- Gdy usunięcie plików się nie uda, zostają w SeaweedFS (też pkt 10).
 
 
 9. Autoryzacja modułu AI
