@@ -245,7 +245,6 @@ class CompanyEntity(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     contact_email: Mapped[str] = mapped_column(String(320), nullable=False)
-    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     logo: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     logo_content_type: Mapped[str | None] = mapped_column(String(32), nullable=True)

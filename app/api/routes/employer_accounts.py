@@ -86,7 +86,9 @@ async def delete_employer_account(
 
 
 @router.get("/company", response_model=CompanyResponse, summary="Profil własnej firmy")
-async def get_company(user: UserEntity = Depends(_employer), db: AsyncSession = Depends(get_db)):
+async def get_company_profile(
+    user: UserEntity = Depends(_employer), db: AsyncSession = Depends(get_db)
+):
     """Zwraca profil firmy zalogowanego pracodawcy (bez samego logo).
 
     Raises:
@@ -96,7 +98,7 @@ async def get_company(user: UserEntity = Depends(_employer), db: AsyncSession = 
 
 
 @router.patch("/company", response_model=CompanyResponse, summary="Zmiana profilu własnej firmy")
-async def update_company(
+async def update_company_profile(
     body: CompanyUpdateRequest,
     user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
@@ -104,14 +106,14 @@ async def update_company(
 ):
     """Zmienia podane pola profilu firmy; pominięte pola zostają bez zmian.
 
-    Nazwa, miasto i opis są sprawdzane z blacklistą słów.
+    Nazwa i opis są sprawdzane z blacklistą słów. Miasto podaje się w ogłoszeniu, nie w firmie.
 
     Raises:
         HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy,
             422 przy niepoprawnych danych albo słowie z blacklisty.
     """
     changes = body.model_dump(exclude_unset=True)
-    for field in ("name", "city", "description"):
+    for field in ("name", "description"):
         if changes.get(field):
             validate_text(changes[field], blacklist_validator)
 

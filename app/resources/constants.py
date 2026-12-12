@@ -10,11 +10,27 @@ PASSWORD_MIN_LENGTH = 8
 # Argon2 zajmowałoby dużo czasu.
 PASSWORD_MAX_LENGTH = 128
 
+# --- Profil kandydata ---
+
+# Tyle samo co kolumny candidate_profiles.first_name / last_name (String(100)).
+CANDIDATE_NAME_MAX_LENGTH = 100
+
 # --- Profil firmy ---
 
 COMPANY_NAME_MAX_LENGTH = 255
-COMPANY_CITY_MAX_LENGTH = 100
 COMPANY_DESCRIPTION_MAX_LENGTH = 5000
+
+# --- Miasta (zob. app.cities) ---
+
+# Preferowane miasto kandydata; tyle samo co kolumna ``candidate_profiles.preferred_city``.
+CITY_MAX_LENGTH = 100
+
+# Wyszukiwanie miast (GET /api/constants/cities?q=...). Najdłuższa nazwa
+# ("Ostrowiec Świętokrzyski") ma 23 znaki, więc dłuższy tekst i tak nic nie znajdzie;
+# limit ogranicza też koszt porównań z literówkami.
+CITY_SEARCH_MAX_LENGTH = 40
+CITY_SEARCH_DEFAULT_LIMIT = 10
+CITY_SEARCH_MAX_LIMIT = 50
 
 # --- Logo firmy (przechowywane w bazie, companies.logo) ---
 

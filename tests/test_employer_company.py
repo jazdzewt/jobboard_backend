@@ -30,7 +30,6 @@ def _company(owner: UserEntity, **overrides) -> CompanyEntity:
         "owner_user_id": owner.id,
         "name": "Firma",
         "contact_email": "kontakt@firma.pl",
-        "city": None,
         "description": None,
         "nip": None,
         "logo": None,
@@ -76,7 +75,6 @@ def test_get_company_returns_profile(employer) -> None:
         "id": str(company.id),
         "name": "Firma",
         "contact_email": "kontakt@firma.pl",
-        "city": None,
         "description": None,
         "nip": None,
         "has_logo": False,
@@ -113,12 +111,11 @@ def test_patch_updates_only_given_fields(employer, session) -> None:
 
     response = client.patch(
         URL,
-        json={"city": " Kraków ", "description": "Robimy dobre oprogramowanie."},
+        json={"description": " Robimy dobre oprogramowanie. "},
         headers=bearer(user),
     )
 
     assert response.status_code == 200
-    assert company.city == "Kraków"
     assert company.description == "Robimy dobre oprogramowanie."
     assert company.name == "Firma"
     session.commit.assert_awaited_once()
@@ -126,12 +123,22 @@ def test_patch_updates_only_given_fields(employer, session) -> None:
 
 def test_patch_null_clears_optional_field(employer) -> None:
     user, company = employer
-    company.city = "Kraków"
+    company.description = "Opis"
 
-    response = client.patch(URL, json={"city": None}, headers=bearer(user))
+    response = client.patch(URL, json={"description": None}, headers=bearer(user))
 
     assert response.status_code == 200
-    assert company.city is None
+    assert company.description is None
+
+
+def test_patch_ignores_city(employer) -> None:
+    user, company = employer
+
+    response = client.patch(URL, json={"city": "Kraków"}, headers=bearer(user))
+
+    assert response.status_code == 200
+    assert "city" not in response.json()
+    assert not hasattr(company, "city")
 
 
 @pytest.mark.parametrize("field", ["name", "contact_email"])
@@ -153,7 +160,7 @@ def test_patch_ignores_nip(employer) -> None:
     assert company.nip is None
 
 
-@pytest.mark.parametrize("field", ["name", "city", "description"])
+@pytest.mark.parametrize("field", ["name", "description"])
 def test_patch_blacklisted_word_returns_422(employer, session, field) -> None:
     user, company = employer
 

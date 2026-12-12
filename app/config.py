@@ -39,5 +39,8 @@ class Settings(BaseSettings):
     # Zakazane słowa (jedno w linii), wczytywane raz przy starcie aplikacji.
     blacklist_file: Path = RESOURCES_DIR / "blacklist.txt"
 
+    # Lista miast w Polsce (nazwa;województwo;ludność), wczytywana raz przy pierwszym użyciu.
+    cities_file: Path = RESOURCES_DIR / "cities_pl.txt"
+
 
 settings = Settings()

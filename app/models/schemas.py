@@ -14,9 +14,11 @@ from pydantic import (
     model_validator,
 )
 
+from app.cities import canonical_city_name
 from app.models.domain import UserRole
 from app.resources.constants import (
-    COMPANY_CITY_MAX_LENGTH,
+    CANDIDATE_NAME_MAX_LENGTH,
+    CITY_MAX_LENGTH,
     COMPANY_DESCRIPTION_MAX_LENGTH,
     COMPANY_NAME_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
@@ -44,13 +46,19 @@ def _validate_nip(value: str) -> str:
 
 
 Password = Annotated[str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)]
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Name = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=CANDIDATE_NAME_MAX_LENGTH),
+]
 Nip = Annotated[str, AfterValidator(_validate_nip)]
 CompanyName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=COMPANY_NAME_MAX_LENGTH)
 ]
-City = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=COMPANY_CITY_MAX_LENGTH)
+# Miasto z listy miast w Polsce (``app.cities``), zapisywane w oficjalnej pisowni.
+PolishCity = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=CITY_MAX_LENGTH),
+    AfterValidator(canonical_city_name),
 ]
 CompanyDescription = Annotated[
     str,
@@ -126,7 +134,6 @@ class CompanyResponse(BaseModel):
     id: UUID
     name: str
     contact_email: str
-    city: str | None
     description: str | None
     nip: str | None
     has_logo: bool
@@ -135,14 +142,13 @@ class CompanyResponse(BaseModel):
 class CompanyUpdateRequest(BaseModel):
     """Częściowa zmiana profilu firmy.
 
-    Pominięte pola zostają bez zmian. ``null`` czyści ``city`` i ``description``;
+    Pominięte pola zostają bez zmian. ``null`` czyści ``description``;
     ``name`` i ``contact_email`` są wymagane, więc nie da się ich wyczyścić.
     NIP-u nie zmienia się tym endpointem.
     """
 
     name: CompanyName | None = None
     contact_email: EmailStr | None = None
-    city: City | None = None
     description: CompanyDescription | None = None
 
     @model_validator(mode="after")
@@ -151,3 +157,43 @@ class CompanyUpdateRequest(BaseModel):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
+
+
+class CandidateProfileResponse(BaseModel):
+    """Profil kandydata."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    first_name: str
+    last_name: str
+    phone: str | None
+    preferred_city: str | None
+
+
+class CandidateProfileUpdateRequest(BaseModel):
+    """Częściowa zmiana profilu kandydata.
+
+    Pominięte pola zostają bez zmian. ``null`` czyści ``preferred_city``;
+    imienia i nazwiska nie da się wyczyścić. Miasto musi być z listy miast w Polsce
+    (``GET /api/constants/cities``), wielkość liter nie ma znaczenia.
+    """
+
+    first_name: Name | None = None
+    last_name: Name | None = None
+    preferred_city: PolishCity | None = None
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self) -> "CandidateProfileUpdateRequest":
+        for field in ("first_name", "last_name"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class CityResponse(BaseModel):
+    """Miasto z listy miast w Polsce."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    voivodeship: str

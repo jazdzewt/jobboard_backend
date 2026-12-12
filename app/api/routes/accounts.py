@@ -1,4 +1,4 @@
-"""Endpointy kont kandydatów."""
+"""Endpointy kont kandydatów: rejestracja, usuwanie konta i profil (imię, nazwisko, miasto)."""
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,12 +7,21 @@ from app.api.validation import validate_text
 from app.database import get_db
 from app.dependencies import get_blacklist_validator, require_role
 from app.models.domain import CandidateProfileEntity, UserEntity, UserRole
-from app.models.schemas import CandidateRegisterRequest, DeleteAccountRequest, UserResponse
+from app.models.schemas import (
+    CandidateProfileResponse,
+    CandidateProfileUpdateRequest,
+    CandidateRegisterRequest,
+    DeleteAccountRequest,
+    UserResponse,
+)
 from app.rate_limit import delete_account_rate_limit, register_rate_limit
 from app.services.accounts import build_user, commit_new_account, delete_account
+from app.services.candidates import get_own_profile
 from app.validators.base import InputValidator
 
 router = APIRouter()
+
+_candidate = require_role(UserRole.CANDIDATE)
 
 
 @router.post(
@@ -57,7 +66,7 @@ async def register_user_account(
 )
 async def delete_user_account(
     body: DeleteAccountRequest,
-    user: UserEntity = Depends(require_role(UserRole.CANDIDATE)),
+    user: UserEntity = Depends(_candidate),
     db: AsyncSession = Depends(get_db),
 ):
     """Usuwa konto zalogowanego kandydata razem z profilem, plikami CV (metadanymi) i aplikacjami.
@@ -72,3 +81,50 @@ async def delete_user_account(
     await delete_account(db, user, body.password)
 
     return "Account successfully deleted!"
+
+
+# --- profil kandydata ---
+
+
+@router.get("/profile", response_model=CandidateProfileResponse, summary="Własny profil kandydata")
+async def get_user_profile(
+    user: UserEntity = Depends(_candidate), db: AsyncSession = Depends(get_db)
+):
+    """Zwraca profil zalogowanego kandydata.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma profilu.
+    """
+    return await get_own_profile(db, user)
+
+
+@router.patch(
+    "/profile", response_model=CandidateProfileResponse, summary="Zmiana własnego profilu kandydata"
+)
+async def update_user_profile(
+    body: CandidateProfileUpdateRequest,
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    blacklist_validator: InputValidator = Depends(get_blacklist_validator),
+):
+    """Zmienia podane pola profilu (imię, nazwisko, preferowane miasto); pominięte zostają.
+
+    Imię i nazwisko są sprawdzane z blacklistą słów. Miasto musi być z listy miast
+    w Polsce i jest zapisywane w oficjalnej pisowni
+    (np. ``"bielsko-biała"`` -> ``"Bielsko-Biała"``).
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma profilu,
+            422 przy niepoprawnych danych, nieznanym mieście albo słowie z blacklisty.
+    """
+    changes = body.model_dump(exclude_unset=True)
+    for field in ("first_name", "last_name"):
+        if changes.get(field):
+            validate_text(changes[field], blacklist_validator)
+
+    profile = await get_own_profile(db, user)
+    for field, value in changes.items():
+        setattr(profile, field, value)
+    await db.commit()
+
+    return profile
