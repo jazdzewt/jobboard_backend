@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models.domain import UserRole
 from app.passwords import hash_password
-from tests.conftest import bearer, make_user
+from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
 client = TestClient(app)
 
@@ -33,6 +33,16 @@ def test_register_employer_creates_account_and_company(session) -> None:
     assert company.name == "Firma sp. z o.o."
     assert company.contact_email == "kontakt@firma.pl"
     assert company.nip == "5260001246"
+
+
+def test_register_employer_blacklisted_company_name_returns_422(session) -> None:
+    body = {**EMPLOYER, "company_name": f"Firma {BLACKLISTED_WORD} sp. z o.o."}
+
+    response = client.post("/api/employer/accounts/register", json=body)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Inappropriate content, word blacklisted!"}
+    session.commit.assert_not_awaited()
 
 
 def test_register_employer_without_nip(session) -> None:

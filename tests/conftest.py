@@ -10,10 +10,14 @@ import pytest_asyncio
 from fakeredis import FakeAsyncRedis
 
 from app.database import get_db
-from app.dependencies import get_redis, get_storage
+from app.dependencies import get_blacklist_validator, get_redis, get_storage
 from app.main import app
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.tokens import create_access_token
+from app.validators.blacklist_validator import BlacklistValidator
+
+# Słowo z testowej blacklisty (fixture ``blacklist``).
+BLACKLISTED_WORD = "zakazane"
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -24,6 +28,17 @@ async def fake_redis() -> AsyncIterator[FakeAsyncRedis]:
     yield redis
     app.dependency_overrides.pop(get_redis, None)
     await redis.aclose()
+
+
+@pytest.fixture(autouse=True)
+def blacklist(tmp_path) -> Iterator[BlacklistValidator]:
+    """Walidator z testową blacklistą zawierającą tylko ``BLACKLISTED_WORD``."""
+    path = tmp_path / "blacklist.txt"
+    path.write_text(f"{BLACKLISTED_WORD}\n", encoding="utf-8")
+    validator = BlacklistValidator(path)
+    app.dependency_overrides[get_blacklist_validator] = lambda: validator
+    yield validator
+    app.dependency_overrides.pop(get_blacklist_validator, None)
 
 
 @pytest.fixture(autouse=True)

@@ -11,6 +11,7 @@ from app.database import get_db
 from app.models.domain import UserEntity, UserRole
 from app.storage import Storage
 from app.tokens import decode_access_token
+from app.validators.base import InputValidator
 
 # Odczytuje token z nagłówka ``Authorization: Bearer <token>``. ``auto_error=False``:
 # brak nagłówka obsługujemy sami, żeby zawsze zwracać 401 z ``WWW-Authenticate``.
@@ -30,6 +31,11 @@ def get_redis(request: Request) -> Redis:
 def get_storage(request: Request) -> Storage:
     """Klient magazynu plików (SeaweedFS), utworzony przy starcie aplikacji."""
     return request.app.state.storage
+
+
+def get_blacklist_validator(request: Request) -> InputValidator:
+    """Walidator z listą zakazanych słów, wczytaną przy starcie aplikacji."""
+    return request.app.state.blacklist_validator
 
 
 async def get_current_user(

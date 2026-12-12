@@ -11,7 +11,7 @@ from app.main import app
 from app.models.domain import UserEntity, UserRole
 from app.passwords import hash_password
 from app.resources.constants import DELETE_ACCOUNT_RATE_LIMIT
-from tests.conftest import bearer, make_user
+from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
 client = TestClient(app)
 
@@ -38,6 +38,17 @@ def test_register_candidate_creates_account_and_profile(session) -> None:
     assert profile.user is user
     assert profile.first_name == "Jan"
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("field", ["first_name", "last_name"])
+def test_register_candidate_blacklisted_name_returns_422(session, field) -> None:
+    response = client.post(
+        "/api/accounts/register", json={**CANDIDATE, field: BLACKLISTED_WORD.upper()}
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Inappropriate content, word blacklisted!"}
+    session.commit.assert_not_awaited()
 
 
 def test_register_candidate_ignores_role_from_body(session) -> None:

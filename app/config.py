@@ -1,5 +1,9 @@
+from pathlib import Path
+
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+RESOURCES_DIR = Path(__file__).resolve().parent / "resources"
 
 
 class Settings(BaseSettings):
@@ -31,6 +35,9 @@ class Settings(BaseSettings):
 
     # Klucz podpisujący tokeny JWT. Jego zmiana unieważnia wszystkie wydane tokeny.
     jwt_secret: SecretStr
+
+    # Zakazane słowa (jedno w linii), wczytywane raz przy starcie aplikacji.
+    blacklist_file: Path = RESOURCES_DIR / "blacklist.txt"
 
 
 settings = Settings()

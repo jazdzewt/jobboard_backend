@@ -20,6 +20,7 @@ from app.config import settings
 from app.database import engine, init_db
 from app.rate_limit import check_ip_ban
 from app.storage import StorageError, open_storage
+from app.validators.blacklist_validator import BlacklistValidator
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +31,12 @@ async def lifespan(app: FastAPI):
 
     Przy starcie tworzy brakujące tabele, klienta Redisa (liczniki limitera żądań)
     i klienta magazynu plików (SeaweedFS) razem z bucketem, jeśli go nie ma.
+    Wczytuje też blacklistę słów (zmiany w pliku działają po restarcie).
     Przy zamknięciu zamyka klientów i pulę połączeń z bazą.
     """
     await init_db()
+
+    app.state.blacklist_validator = BlacklistValidator(settings.blacklist_file)
 
     # Krótki timeout: limiter nie może zawieszać żądań, gdy Redis nie odpowiada.
     app.state.redis = Redis.from_url(

@@ -3,12 +3,14 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.validation import validate_text
 from app.database import get_db
-from app.dependencies import require_role
+from app.dependencies import get_blacklist_validator, require_role
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.models.schemas import DeleteAccountRequest, EmployerRegisterRequest, UserResponse
 from app.rate_limit import delete_account_rate_limit, register_rate_limit
 from app.services.accounts import build_user, commit_new_account, delete_account
+from app.validators.base import InputValidator
 
 router = APIRouter()
 
@@ -20,15 +22,20 @@ router = APIRouter()
     summary="Założenie konta pracodawcy",
 )
 async def register_employer_account(
-    body: EmployerRegisterRequest, db: AsyncSession = Depends(get_db)
+    body: EmployerRegisterRequest,
+    db: AsyncSession = Depends(get_db),
+    blacklist_validator: InputValidator = Depends(get_blacklist_validator),
 ):
     """Zakłada konto z rolą ``employer`` razem z firmą, w jednej transakcji.
 
     Raises:
         HTTPException: 409, gdy konto o tym adresie e-mail już istnieje,
             429 po przekroczeniu limitu rejestracji z jednego IP,
-            422 przy niepoprawnych danych (np. błędny NIP).
+            422 przy niepoprawnych danych (np. błędny NIP) albo słowie z blacklisty
+            w nazwie firmy.
     """
+    validate_text(body.company_name, blacklist_validator)
+
     user = await build_user(db, body.email, body.password, UserRole.EMPLOYER)
     company = CompanyEntity(
         owner=user,
