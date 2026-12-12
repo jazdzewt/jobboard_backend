@@ -98,7 +98,7 @@ PASSWORD_HASH = asyncio.run(hash_password(CANDIDATE["password"]))
 def _delete(user: UserEntity | None, password: str = CANDIDATE["password"], **kwargs):
     headers = bearer(user) if user else {}
     return client.request(
-        "DELETE", "/api/accounts/me", json={"password": password}, headers=headers, **kwargs
+        "DELETE", "/api/accounts/delete", json={"password": password}, headers=headers, **kwargs
     )
 
 
@@ -159,7 +159,7 @@ def test_delete_account_blocked_user_returns_403(session) -> None:
 def test_delete_account_requires_password(session) -> None:
     user = _logged_in(session)
 
-    response = client.request("DELETE", "/api/accounts/me", json={}, headers=bearer(user))
+    response = client.request("DELETE", "/api/accounts/delete", json={}, headers=bearer(user))
 
     assert response.status_code == 422
 

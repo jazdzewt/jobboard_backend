@@ -78,7 +78,7 @@ PASSWORD_HASH = asyncio.run(hash_password(EMPLOYER["password"]))
 
 def _delete(user, password: str = EMPLOYER["password"]):
     return client.request(
-        "DELETE", "/api/employer/accounts/me", json={"password": password}, headers=bearer(user)
+        "DELETE", "/api/employer/accounts/delete", json={"password": password}, headers=bearer(user)
     )
 
 
