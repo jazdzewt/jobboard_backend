@@ -53,7 +53,7 @@ async def delete_account(db: AsyncSession, user: UserEntity, password: str) -> N
     doczytywać powiązanych obiektów (w trybie asynchronicznym to błąd).
 
     Raises:
-        HTTPException: 403, gdy hasło się nie zgadza (także dla kont bez hasła).
+        HTTPException: 403, gdy hasło się nie zgadza.
     """
     valid, _ = await verify_and_update_password(password, user.password_hash)
     if not valid:

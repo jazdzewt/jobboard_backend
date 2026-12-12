@@ -10,6 +10,13 @@ PASSWORD_MIN_LENGTH = 8
 # Argon2 zajmowałoby dużo czasu.
 PASSWORD_MAX_LENGTH = 128
 
+# --- Logo firmy (przechowywane w bazie, companies.logo) ---
+
+# Duże obrazy w bazie spowalniają kopie zapasowe i zapytania, a logo i tak jest małe.
+MAX_LOGO_BYTES = 512 * 1024
+# Bez SVG: może zawierać skrypty (XSS), gdy przeglądarka otworzy go bezpośrednio.
+ALLOWED_LOGO_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
+
 # --- Logowanie ---
 
 # Ważność tokenu dostępu (JWT). Zmiana dotyczy tylko nowo wydanych tokenów.

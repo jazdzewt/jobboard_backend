@@ -76,11 +76,10 @@ def test_login_looks_up_normalized_email(session) -> None:
     [
         (None, PASSWORD),  # brak konta
         ("user", "zlehaslo123"),  # złe hasło
-        ("no_password", PASSWORD),  # konto bez hasła (password_hash = NULL)
     ],
 )
 def test_login_failure_returns_same_401(session, user, password) -> None:
-    found = {"user": _user(), "no_password": _user(password_hash=None), None: None}[user]
+    found = _user() if user else None
     session.scalar = AsyncMock(return_value=found)
 
     response = _login(password=password)

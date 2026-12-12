@@ -41,11 +41,11 @@ async def register_employer(body: EmployerRegisterRequest, db: AsyncSession = De
 
 
 @router.delete(
-    "/me",
+    "/delete",
     dependencies=[Depends(delete_account_rate_limit)],
     summary="Usunięcie własnego konta pracodawcy",
 )
-async def delete_my_account(
+async def delete_employer_account(
     body: DeleteAccountRequest,
     user: UserEntity = Depends(require_role(UserRole.EMPLOYER)),
     db: AsyncSession = Depends(get_db),

@@ -64,7 +64,7 @@ def session_email_taken() -> Iterator[MagicMock]:
     yield from _override_db(_fake_session(email_taken=True))
 
 
-def make_user(role: UserRole, password_hash: str | None, **overrides) -> UserEntity:
+def make_user(role: UserRole, password_hash: str, **overrides) -> UserEntity:
     """Użytkownik jak wczytany z bazy (z ``id`` i ``created_at``)."""
     fields = {
         "id": uuid4(),

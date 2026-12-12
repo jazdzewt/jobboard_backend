@@ -30,7 +30,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     przestarzały, jest od razu zastępowany nowym.
 
     Raises:
-        HTTPException: 401 przy złym e-mailu lub haśle (także dla kont bez hasła),
+        HTTPException: 401 przy złym e-mailu lub haśle,
             403 gdy konto jest zablokowane, 422 przy niepoprawnych danych,
             429 po przekroczeniu limitu prób logowania z jednego IP.
     """

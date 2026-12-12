@@ -15,6 +15,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -26,6 +27,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.database import Base
+from app.resources.constants import ALLOWED_LOGO_CONTENT_TYPES, MAX_LOGO_BYTES
 
 
 class UserRole(StrEnum):
@@ -94,10 +96,7 @@ def _enum_column(enum_cls: type[StrEnum], name: str) -> Enum:
 
 
 class UserEntity(Base):
-    """Konto użytkownika; ``id`` odpowiada ``user_uuid`` w module AI.
-
-    ``password_hash`` równe ``None`` oznacza konto logujące się tylko przez OAuth.
-    """
+    """Konto użytkownika; ``id`` odpowiada ``user_uuid`` w module AI."""
 
     __tablename__ = "users"
 
@@ -105,7 +104,7 @@ class UserEntity(Base):
     # Zapisywany małymi literami (zob. ``normalize_email``), więc unikalność
     # nie zależy od wielkości liter.
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
-    password_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    password_hash: Mapped[str] = mapped_column(String, nullable=False)
     role: Mapped[UserRole] = mapped_column(_enum_column(UserRole, "user_role"), nullable=False)
     is_blocked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
@@ -217,9 +216,27 @@ class CompanyEntity(Base):
 
     Każdy pracodawca ma najwyżej jedną firmę (``owner_user_id`` jest unikalne).
     ``contact_email`` jest wymagany przez obowiązek informacyjny RODO (art. 13).
+
+    Logo jest zapisane w bazie (``BYTEA``) razem z typem MIME. Kolumna ``logo`` jest
+    ładowana leniwie (``deferred``), żeby zwykłe zapytania o firmy nie ciągnęły
+    obrazków. W trybie asynchronicznym trzeba ją wczytać jawnie, np.
+    ``select(CompanyEntity).options(undefer(CompanyEntity.logo))``; samo odwołanie
+    do ``company.logo`` bez tego rzuci błąd ``MissingGreenlet``.
     """
 
     __tablename__ = "companies"
+    __table_args__ = (
+        CheckConstraint(
+            "(logo IS NULL) = (logo_content_type IS NULL)", name="ck_companies_logo_with_type"
+        ),
+        CheckConstraint(f"octet_length(logo) <= {MAX_LOGO_BYTES}", name="ck_companies_logo_size"),
+        CheckConstraint(
+            "logo_content_type IN ("
+            + ", ".join(f"'{content_type}'" for content_type in ALLOWED_LOGO_CONTENT_TYPES)
+            + ")",
+            name="ck_companies_logo_content_type",
+        ),
+    )
 
     id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
     owner_user_id: Mapped[PyUUID] = mapped_column(
@@ -229,7 +246,8 @@ class CompanyEntity(Base):
     contact_email: Mapped[str] = mapped_column(String(320), nullable=False)
     city: Mapped[str | None] = mapped_column(String(100), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    logo_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    logo: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    logo_content_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     nip: Mapped[str | None] = mapped_column(String(10), nullable=True)
 
     owner: Mapped["UserEntity"] = relationship("UserEntity", back_populates="company")

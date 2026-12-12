@@ -43,11 +43,11 @@ async def register_candidate(body: CandidateRegisterRequest, db: AsyncSession = 
 
 
 @router.delete(
-    "/me",
+    "/delete",
     dependencies=[Depends(delete_account_rate_limit)],
     summary="Usunięcie własnego konta kandydata",
 )
-async def delete_my_account(
+async def delete_user_account(
     body: DeleteAccountRequest,
     user: UserEntity = Depends(require_role(UserRole.CANDIDATE)),
     db: AsyncSession = Depends(get_db),

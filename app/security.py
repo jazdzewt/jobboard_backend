@@ -43,8 +43,7 @@ async def verify_and_update_password(
 ) -> tuple[bool, str | None]:
     """Sprawdza hasło i zwraca nowy hash, jeśli zapisany jest przestarzały.
 
-    Przy ``password_hash`` równym ``None`` (brak konta albo konto tylko przez OAuth)
-    i tak liczy hash na atrapie, żeby czas odpowiedzi był taki sam, i zwraca ``False``.
+    Przy ``password_hash`` równym ``None`` (brak konta) i tak liczy hash na atrapie, żeby czas odpowiedzi był taki sam, i zwraca ``False``.
 
     Returns:
         ``(czy_hasło_pasuje, nowy_hash_albo_None)``. Nowy hash trzeba zapisać
