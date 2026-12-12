@@ -39,6 +39,19 @@ MAX_LOGO_BYTES = 512 * 1024
 # Bez SVG: może zawierać skrypty (XSS), gdy przeglądarka otworzy go bezpośrednio.
 ALLOWED_LOGO_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
 
+# --- CV kandydata (plik w SeaweedFS, atrybuty w module AI) ---
+
+MAX_CV_BYTES = 5 * 1024 * 1024
+# Tyle samo co kolumna cv_files.filename (String(255)).
+CV_FILENAME_MAX_LENGTH = 255
+# Ile czeka szkic CV między /process a /save. Tyle samo co REDIS_DRAFT_TTL w module AI,
+# bo po tym czasie znika tam szkic i /save i tak by się nie udał.
+CV_DRAFT_TTL_SECONDS = 60 * 60
+# Luźne limity rozmiaru atrybutów w /save, chroniące przed ogromnymi żądaniami.
+# Właściwe reguły (lista kategorii, maks. liczba i długość skilli) sprawdza moduł AI.
+CV_ATTRIBUTE_MAX_ITEMS = 50
+CV_ATTRIBUTE_MAX_LENGTH = 100
+
 # --- Logowanie ---
 
 # Ważność tokenu dostępu (JWT). Zmiana dotyczy tylko nowo wydanych tokenów.
@@ -64,7 +77,7 @@ LOGIN_RATE_WINDOW_SECONDS = 15 * 60
 DELETE_ACCOUNT_RATE_LIMIT = 5
 DELETE_ACCOUNT_RATE_WINDOW_SECONDS = 15 * 60
 
-# Wgrywanie plików (logo firmy). Każdy plik jest skanowany przez ClamAV, więc limit
+# Wgrywanie plików (logo firmy, CV; wspólny limit). Każdy plik jest skanowany przez ClamAV, więc limit
 # chroni antywirusa przed zalaniem żądaniami.
 UPLOAD_RATE_LIMIT = 20
 UPLOAD_RATE_WINDOW_SECONDS = 60 * 60

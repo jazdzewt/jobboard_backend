@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from redis.asyncio import Redis
 
+from app.ai_module_client import connect_ai_module_client
 from app.api.routes import (
     accounts,
     admin,
@@ -29,8 +30,9 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Zarządza cyklem życia aplikacji.
 
-    Przy starcie tworzy brakujące tabele, klienta Redisa (liczniki limitera żądań)
-    i klienta magazynu plików (SeaweedFS) razem z bucketem, jeśli go nie ma.
+    Przy starcie tworzy brakujące tabele, klienta Redisa (liczniki limitera żądań,
+    szkice CV), klienta modułu AI i klienta magazynu plików (SeaweedFS) razem
+    z bucketem, jeśli go nie ma.
     Wczytuje też blacklistę słów (zmiany w pliku działają po restarcie).
     Przy zamknięciu zamyka klientów i pulę połączeń z bazą.
     """
@@ -45,8 +47,9 @@ async def lifespan(app: FastAPI):
         socket_connect_timeout=settings.redis_timeout,
     )
 
-    async with open_storage() as storage:
+    async with open_storage() as storage, connect_ai_module_client() as ai_module_client:
         app.state.storage = storage
+        app.state.ai_module_client = ai_module_client
         # Niedostępny magazyn nie blokuje startu: reszta API działa, a problem
         # widać w /api/health. Bucket powstanie przy następnym starcie.
         try:

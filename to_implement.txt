@@ -151,6 +151,43 @@ baza usuwa kaskadowo profil/firmę, oferty, CV (metadane) i aplikacje.
   nie znajduje użytkownika -> 401).
 
 
+9. Autoryzacja modułu AI
+------------------------
+Moduł AI (repozytorium jobboard) nie sprawdza, kto go wywołuje. Każdy, kto ma
+do niego dostęp, może podać dowolne user_uuid / company_uuid i czytać,
+zmieniać albo usuwać cudze CV i oferty. Backend sprawdza właściciela po
+tokenie, ale to nic nie daje, jeśli moduł AI da się wywołać bezpośrednio.
+
+- Minimum: moduł AI niedostępny z zewnątrz. W docker-compose wspólna sieć
+  wewnętrzna z backendem, bez wystawiania portu na hoście (albo tylko 127.0.0.1).
+- Do tego wspólny sekret: nagłówek np. "X-Internal-Api-Key" ustawiany przez
+  app/ai_module_client.py (AsyncClient(headers=...)) i sprawdzany w module AI zależnością
+  podpiętą pod wszystkie routery poza /health. Porównanie hmac.compare_digest.
+  Klucz w .env obu modułów (AI_API_KEY), bez wartości domyślnej.
+- Ewentualnie później: mTLS albo krótko żyjący JWT podpisany przez backend
+  (aud="ai", sub=user_uuid), wtedy moduł AI może też sam sprawdzać właściciela.
+- Rotacja klucza: moduł AI przyjmuje przez chwilę dwa klucze (stary i nowy).
+
+
+10. Osierocone pliki CV w SeaweedFS
+-----------------------------------
+POST /api/cvs/process zapisuje PDF w SeaweedFS (cvs/{user_id}/{file_uuid}.pdf),
+a wiersz cv_files powstaje dopiero w /save. Jeśli kandydat nie zatwierdzi
+szkicu w ciągu godziny (CV_DRAFT_TTL_SECONDS), plik zostaje w magazynie bez
+wiersza w bazie. Tak samo, gdy /save się nie uda albo Redis się zrestartuje.
+
+- Prostsze rozwiązanie: w /process zapisywać pod cvs/pending/..., a w /save
+  kopiować (copy_object) do docelowego klucza i usuwać z pending. Wtedy
+  sprzątanie to reguła lifecycle "usuń z pending/ po 1-2 dniach"
+  (sprawdzić, czy SeaweedFS ją obsługuje; jeśli nie, zadanie okresowe).
+- Alternatywa bez zmiany kluczy: zadanie okresowe, które listuje cvs/ i usuwa
+  obiekty starsze niż TTL szkicu, których storage_path nie ma w cv_files.
+- Przy okazji: usuwanie pliku z magazynu przy usuwaniu CV i konta (pkt 8).
+- Kompensacja w save_cv (usunięcie z modułu AI po nieudanym commicie) może
+  trafić na 404, bo moduł AI zapisuje CV w tle. Wtedy CV zostaje w module AI
+  bez wiersza w cv_files - to samo zadanie mogłoby porównywać obie strony.
+
+
 Źródła
 ------
 - API Wykazu podatników VAT: https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat.

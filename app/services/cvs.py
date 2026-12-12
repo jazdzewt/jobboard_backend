@@ -1,0 +1,228 @@
+"""Dodawanie CV kandydata w dwóch krokach, razem z modułem AI.
+
+1. ``process_cv``: przeskanowany PDF idzie do modułu AI, który zwraca szkic atrybutów.
+   Plik trafia do SeaweedFS, a dane potrzebne do zapisu do szkicu w Redisie
+   (``cv_upload:{file_uuid}``, ważny ``CV_DRAFT_TTL_SECONDS``).
+2. ``save_cv``: zatwierdzone atrybuty idą do modułu AI, a w bazie powstaje wiersz
+   ``cv_files``. Plik nie jest wysyłany drugi raz, więc nie trzeba go ponownie skanować.
+"""
+
+import json
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import PurePosixPath
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.models.domain import CVFileEntity, UserEntity
+from app.models.schemas import CVDraftResponse, CVSaveRequest
+from app.resources.constants import CV_DRAFT_TTL_SECONDS, CV_FILENAME_MAX_LENGTH
+from app.storage import Storage, StorageError
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_FILENAME = "cv.pdf"
+
+
+def _draft_key(file_uuid: UUID) -> str:
+    return f"cv_upload:{file_uuid}"
+
+
+def clean_filename(filename: str | None) -> str:
+    """Zostawia samą nazwę pliku (bez ścieżki) przyciętą do długości kolumny.
+
+    Przeglądarki zwykle wysyłają samą nazwę, ale ``filename`` w multipart może
+    zawierać dowolną ścieżkę (też z ``\\``), więc ufamy tylko ostatniemu członowi.
+    """
+    name = PurePosixPath((filename or "").replace("\\", "/")).name.strip()
+    return name[:CV_FILENAME_MAX_LENGTH] or _DEFAULT_FILENAME
+
+
+@contextmanager
+def _ai_errors() -> Iterator[None]:
+    """Zamienia błędy modułu AI na odpowiedzi HTTP.
+
+    Odrzucenie przez moduł AI (4xx, np. 422 przy niedozwolonej treści) jest
+    przekazywane kandydatowi z tym samym kodem i komunikatem. Błąd serwera modułu AI
+    daje 502, a brak połączenia 503.
+    """
+    try:
+        yield
+    except AIServiceResponseError as e:
+        if 400 <= e.status_code < 500:
+            raise HTTPException(e.status_code, e.detail)
+        logger.error("AI service error %s: %s", e.status_code, e.detail)
+        if e.status_code == 503:
+            raise HTTPException(503, "CV analysis service is unavailable, try again later!")
+        raise HTTPException(502, e.detail if isinstance(e.detail, str) else "CV analysis failed!")
+    except AIServiceError:
+        logger.exception("AI service unavailable")
+        raise HTTPException(503, "CV analysis service is unavailable, try again later!")
+
+
+async def process_cv(
+    user: UserEntity,
+    data: bytes,
+    filename: str,
+    ai_module_client: AIModuleClient,
+    storage: Storage,
+    redis: Redis,
+) -> CVDraftResponse:
+    """Wysyła przeskanowany PDF do modułu AI i zapisuje plik oraz szkic do ``save_cv``.
+
+    Plik jest zapisywany dopiero po akceptacji przez moduł AI, żeby odrzucone CV
+    nie zostawały w magazynie. Moment wywołania jest zapisywany jako moment zgody.
+
+    Raises:
+        HTTPException: kody z modułu AI (np. 422 przy niedozwolonej treści),
+            502/503 przy błędzie modułu AI, 503, gdy magazyn plików albo Redis
+            jest niedostępny.
+    """
+    consent_at = datetime.now(UTC)
+    file_uuid = uuid4()
+
+    with _ai_errors():
+        draft = await ai_module_client.process_cv(user.id, file_uuid, filename, data)
+
+    storage_path = f"cvs/{user.id}/{file_uuid}.pdf"
+    try:
+        await storage.put(storage_path, data, "application/pdf")
+    except StorageError:
+        logger.exception("File storage unavailable, CV not saved")
+        raise HTTPException(503, "File storage is unavailable, try again later!")
+
+    try:
+        await redis.set(
+            _draft_key(file_uuid),
+            json.dumps(
+                {
+                    "user_id": str(user.id),
+                    "filename": filename,
+                    "storage_path": storage_path,
+                    "consent_at": consent_at.isoformat(),
+                }
+            ),
+            ex=CV_DRAFT_TTL_SECONDS,
+        )
+    except RedisError:
+        logger.exception("Redis unavailable, CV draft not saved")
+        raise HTTPException(503, "Service temporarily unavailable, try again later!")
+
+    return CVDraftResponse(
+        file_uuid=file_uuid,
+        filename=filename,
+        job_categories=draft.get("job_categories") or [],
+        skills=draft.get("skills") or [],
+        experience=draft.get("experience"),
+    )
+
+
+async def _load_draft(redis: Redis, user: UserEntity, file_uuid: UUID) -> dict:
+    """Zwraca szkic CV kandydata z Redisa.
+
+    Szkic innego kandydata jest traktowany jak nieistniejący.
+
+    Raises:
+        HTTPException: 404, gdy szkicu nie ma, wygasł albo należy do kogoś innego,
+            503, gdy Redis jest niedostępny.
+    """
+    try:
+        raw = await redis.get(_draft_key(file_uuid))
+    except RedisError:
+        logger.exception("Redis unavailable, CV draft not read")
+        raise HTTPException(503, "Service temporarily unavailable, try again later!")
+
+    draft = json.loads(raw) if raw is not None else None
+    if draft is None or draft["user_id"] != str(user.id):
+        raise HTTPException(404, "CV draft not found or expired!")
+    return draft
+
+
+async def save_cv(
+    db: AsyncSession,
+    user: UserEntity,
+    body: CVSaveRequest,
+    ai_module_client: AIModuleClient,
+    redis: Redis,
+) -> CVFileEntity:
+    """Zatwierdza atrybuty szkicu w module AI i zapisuje CV w bazie jako aktywne.
+
+    Nowe CV staje się aktywne, a poprzednie aktywne CV kandydata jest dezaktywowane
+    (tak samo robi moduł AI). Wiersz jest zapisywany (``flush``) przed wywołaniem
+    modułu AI, żeby ograniczenia bazy (np. drugi zapis tego samego szkicu)
+    zadziałały, zanim CV trafi do modułu AI. Gdy moduł AI odrzuci atrybuty,
+    transakcja jest wycofywana. Gdy po akceptacji nie uda się commit, CV jest
+    usuwane z modułu AI, żeby oba miejsca się zgadzały.
+
+    Raises:
+        HTTPException: 404, gdy brak szkicu, 409, gdy to CV jest już zapisane,
+            kody z modułu AI (np. 422 przy niepoprawnych atrybutach), 502/503
+            przy błędzie modułu AI, 503, gdy Redis jest niedostępny.
+    """
+    draft = await _load_draft(redis, user, body.file_uuid)
+
+    await db.execute(
+        update(CVFileEntity)
+        .where(CVFileEntity.candidate_id == user.id, CVFileEntity.is_active.is_(True))
+        .values(is_active=False)
+    )
+    cv = CVFileEntity(
+        id=body.file_uuid,
+        candidate_id=user.id,
+        filename=draft["filename"],
+        storage_path=draft["storage_path"],
+        is_active=True,
+        consent_at=datetime.fromisoformat(draft["consent_at"]),
+    )
+    db.add(cv)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "This CV is already saved!")
+
+    try:
+        with _ai_errors():
+            await ai_module_client.save_cv(
+                user.id, body.file_uuid, body.job_categories, body.skills, body.experience
+            )
+    except HTTPException:
+        await db.rollback()
+        raise
+
+    try:
+        await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("CV %s accepted by AI service but not saved in database", cv.id)
+        await _delete_from_ai(ai_module_client, user.id, body.file_uuid)
+        raise
+    await db.refresh(cv)
+
+    try:
+        await redis.delete(_draft_key(body.file_uuid))
+    except RedisError:
+        # Szkic i tak wygaśnie, a ponowny /save zatrzyma się na kluczu głównym (409).
+        logger.warning("Redis unavailable, CV draft %s not deleted", body.file_uuid)
+
+    return cv
+
+
+async def _delete_from_ai(ai_module_client: AIModuleClient, user_id: UUID, file_uuid: UUID) -> None:
+    """Usuwa CV z modułu AI po nieudanym zapisie w bazie; błąd jest tylko logowany.
+
+    Moduł AI zapisuje CV w tle, więc tuż po ``/save`` może go jeszcze nie mieć (404).
+    """
+    try:
+        await ai_module_client.delete_cv(user_id, file_uuid)
+    except AIServiceError:
+        logger.exception("Could not delete CV %s from AI service, data is out of sync", file_uuid)

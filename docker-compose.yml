@@ -33,7 +33,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: jobboard_backend_redis
-    # Tylko liczniki limitera żądań: nic nie jest zapisywane na dysk,
+    # Liczniki limitera żądań i godzinne szkice CV: nic nie jest zapisywane na dysk,
     # restart kontenera po prostu je zeruje.
     command: redis-server --save "" --appendonly no
     # 6379 na hoście zajmuje Redis modułu jobboard, więc domyślnie 6380

@@ -21,6 +21,8 @@ from app.resources.constants import (
     CITY_MAX_LENGTH,
     COMPANY_DESCRIPTION_MAX_LENGTH,
     COMPANY_NAME_MAX_LENGTH,
+    CV_ATTRIBUTE_MAX_ITEMS,
+    CV_ATTRIBUTE_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
 )
@@ -60,6 +62,7 @@ PolishCity = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=CITY_MAX_LENGTH),
     AfterValidator(canonical_city_name),
 ]
+CVAttribute = Annotated[str, StringConstraints(max_length=CV_ATTRIBUTE_MAX_LENGTH)]
 CompanyDescription = Annotated[
     str,
     StringConstraints(
@@ -197,3 +200,42 @@ class CityResponse(BaseModel):
 
     name: str
     voivodeship: str
+
+
+class CVDraftResponse(BaseModel):
+    """Atrybuty wyciągnięte z CV przez moduł AI, do sprawdzenia i poprawy przez kandydata.
+
+    ``file_uuid`` trzeba odesłać w ``POST /api/cvs/save``. ``experience`` jest ``None``,
+    gdy moduł AI go nie rozpoznał; przy zapisie jest wymagane.
+    """
+
+    file_uuid: UUID
+    filename: str
+    job_categories: list[str]
+    skills: list[str]
+    experience: str | None
+
+
+class CVSaveRequest(BaseModel):
+    """Zatwierdzone (ewentualnie poprawione) atrybuty szkicu CV.
+
+    Dozwolone kategorie i poziomy doświadczenia oraz limity skilli sprawdza moduł AI
+    (zob. ``GET /constants/...`` w module AI).
+    """
+
+    file_uuid: UUID
+    job_categories: list[CVAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    skills: list[CVAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    experience: CVAttribute
+
+
+class CVFileResponse(BaseModel):
+    """Zapisane CV kandydata (metadane pliku)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    filename: str
+    is_active: bool
+    consent_at: datetime
+    created_at: datetime

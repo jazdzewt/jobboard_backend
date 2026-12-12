@@ -1,0 +1,353 @@
+"""Testy dodawania CV (``/api/cvs/process`` i ``/save``) bez bazy, ClamAV, SeaweedFS i modułu AI."""
+
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID, uuid4
+
+import pytest
+from fakeredis import FakeAsyncRedis
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from app import antivirus
+from app.ai_module_client import AIServiceError, AIServiceResponseError
+from app.dependencies import get_ai_module_client
+from app.main import app
+from app.models.domain import CVFileEntity, UserEntity, UserRole
+from app.resources.constants import CV_DRAFT_TTL_SECONDS, MAX_CV_BYTES
+from app.services.cvs import clean_filename
+from app.storage import StorageError
+from tests.conftest import bearer, make_user
+
+client = TestClient(app)
+
+URL = "/api/cvs"
+PDF = b"%PDF-1.7\n" + b"\x00" * 64
+SAVE_BODY = {"job_categories": ["Backend"], "skills": ["Python", "SQL"], "experience": "0-2"}
+
+
+@pytest.fixture
+def ai() -> Iterator[MagicMock]:
+    """Atrapa klienta modułu AI; domyślnie przyjmuje CV i zwraca szkic atrybutów."""
+    mock = MagicMock()
+    mock.process_cv = AsyncMock(
+        return_value={
+            "job_categories": ["Backend"],
+            "skills": ["Python"],
+            "experience": None,
+        }
+    )
+    mock.save_cv = AsyncMock(return_value={"status": "CV added to the queue!"})
+    mock.delete_cv = AsyncMock()
+    app.dependency_overrides[get_ai_module_client] = lambda: mock
+    yield mock
+    app.dependency_overrides.pop(get_ai_module_client, None)
+
+
+@pytest.fixture
+def scan(monkeypatch) -> AsyncMock:
+    """Atrapa skanowania ClamAV; domyślnie plik jest czysty."""
+    mock = AsyncMock(return_value=antivirus.ScanResult(clean=True))
+    monkeypatch.setattr(antivirus, "scan_bytes", mock)
+    return mock
+
+
+@pytest.fixture
+def storage(fake_storage) -> MagicMock:
+    fake_storage.put = AsyncMock()
+    return fake_storage
+
+
+@pytest.fixture
+def candidate(session) -> UserEntity:
+    """Zalogowany kandydat; sesja uzupełnia ``created_at`` zapisanego CV."""
+    user = make_user(UserRole.CANDIDATE, "hash")
+    session.get = AsyncMock(return_value=user)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+
+    async def refresh(entity: object) -> None:
+        if isinstance(entity, CVFileEntity):
+            entity.created_at = datetime.now(UTC)
+
+    session.refresh = AsyncMock(side_effect=refresh)
+    return user
+
+
+def _process(user: UserEntity, data: bytes = PDF, filename: str = "cv_jan.pdf", consent="true"):
+    return client.post(
+        f"{URL}/process",
+        files={"file": (filename, data, "application/pdf")},
+        data={"consent": consent},
+        headers=bearer(user),
+    )
+
+
+async def _put_draft(redis: FakeAsyncRedis, user: UserEntity, file_uuid: UUID) -> None:
+    await redis.set(
+        f"cv_upload:{file_uuid}",
+        json.dumps(
+            {
+                "user_id": str(user.id),
+                "filename": "cv_jan.pdf",
+                "storage_path": f"cvs/{user.id}/{file_uuid}.pdf",
+                "consent_at": "2026-12-12T10:00:00+00:00",
+            }
+        ),
+    )
+
+
+def _save(user: UserEntity, file_uuid: UUID, **overrides):
+    return client.post(
+        f"{URL}/save",
+        json={"file_uuid": str(file_uuid)} | SAVE_BODY | overrides,
+        headers=bearer(user),
+    )
+
+
+# --- /process ---
+
+
+@pytest.mark.asyncio
+async def test_process_scans_sends_to_ai_and_stores_draft(
+    candidate, ai, scan, storage, fake_redis
+) -> None:
+    response = _process(candidate)
+
+    assert response.status_code == 200
+    body = response.json()
+    file_uuid = UUID(body["file_uuid"])
+    assert body == {
+        "file_uuid": str(file_uuid),
+        "filename": "cv_jan.pdf",
+        "job_categories": ["Backend"],
+        "skills": ["Python"],
+        "experience": None,
+    }
+    scan.assert_awaited_once_with(PDF)
+    ai.process_cv.assert_awaited_once_with(candidate.id, file_uuid, "cv_jan.pdf", PDF)
+    storage_path = f"cvs/{candidate.id}/{file_uuid}.pdf"
+    storage.put.assert_awaited_once_with(storage_path, PDF, "application/pdf")
+
+    draft = json.loads(await fake_redis.get(f"cv_upload:{file_uuid}"))
+    assert draft["user_id"] == str(candidate.id)
+    assert draft["storage_path"] == storage_path
+    assert 0 < await fake_redis.ttl(f"cv_upload:{file_uuid}") <= CV_DRAFT_TTL_SECONDS
+
+
+def test_process_without_consent_returns_422(candidate, ai, scan) -> None:
+    response = _process(candidate, consent="false")
+
+    assert response.status_code == 422
+    scan.assert_not_awaited()
+    ai.process_cv.assert_not_awaited()
+
+
+def test_process_not_pdf_returns_415(candidate, ai, scan) -> None:
+    # Rozszerzenie i typ od klienta wskazują PDF, ale liczy się zawartość.
+    response = _process(candidate, data=b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+
+    assert response.status_code == 415
+    scan.assert_not_awaited()
+    ai.process_cv.assert_not_awaited()
+
+
+def test_process_too_large_returns_413(candidate, ai, scan) -> None:
+    response = _process(candidate, data=PDF + b"\x00" * MAX_CV_BYTES)
+
+    assert response.status_code == 413
+    scan.assert_not_awaited()
+
+
+def test_process_empty_file_returns_422(candidate, ai, scan) -> None:
+    assert _process(candidate, data=b"").status_code == 422
+    scan.assert_not_awaited()
+
+
+def test_process_infected_file_is_not_sent_to_ai(candidate, ai, scan, storage) -> None:
+    scan.return_value = antivirus.ScanResult(clean=False, signature="Eicar-Test-Signature")
+
+    response = _process(candidate)
+
+    assert response.status_code == 422
+    ai.process_cv.assert_not_awaited()
+    storage.put.assert_not_awaited()
+
+
+def test_process_rejected_by_ai_passes_error_and_stores_nothing(
+    candidate, ai, scan, storage
+) -> None:
+    ai.process_cv.side_effect = AIServiceResponseError(
+        422, "Inappropriate content, word blacklisted!"
+    )
+
+    response = _process(candidate)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Inappropriate content, word blacklisted!"}
+    storage.put.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (AIServiceError("connection refused"), 503),
+        (AIServiceResponseError(503, "LLM service unavailable"), 503),
+        (AIServiceResponseError(500, "Could not extract text from PDF!"), 502),
+    ],
+)
+def test_process_ai_failure(candidate, ai, scan, storage, error, status) -> None:
+    ai.process_cv.side_effect = error
+
+    assert _process(candidate).status_code == status
+    storage.put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_storage_down_returns_503(candidate, ai, scan, storage, fake_redis) -> None:
+    storage.put.side_effect = StorageError("connection refused")
+
+    response = _process(candidate)
+
+    assert response.status_code == 503
+    assert await fake_redis.keys("cv_upload:*") == []
+
+
+def test_process_as_employer_returns_403(session, ai, scan) -> None:
+    user = make_user(UserRole.EMPLOYER, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _process(user).status_code == 403
+    scan.assert_not_awaited()
+
+
+def test_process_without_token_returns_401(ai) -> None:
+    response = client.post(
+        f"{URL}/process", files={"file": ("cv.pdf", PDF)}, data={"consent": "true"}
+    )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("cv.pdf", "cv.pdf"),
+        ("C:\\Users\\jan\\cv.pdf", "cv.pdf"),
+        ("../../etc/cv.pdf", "cv.pdf"),
+        ("", "cv.pdf"),
+        (None, "cv.pdf"),
+        ("a" * 300 + ".pdf", "a" * 255),
+    ],
+)
+def test_clean_filename(raw, expected) -> None:
+    assert clean_filename(raw) == expected
+
+
+# --- /save ---
+
+
+@pytest.mark.asyncio
+async def test_save_confirms_in_ai_and_saves_active_cv(candidate, session, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+
+    response = _save(candidate, file_uuid)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == str(file_uuid)
+    assert body["filename"] == "cv_jan.pdf"
+    assert body["is_active"] is True
+
+    ai.save_cv.assert_awaited_once_with(
+        candidate.id, file_uuid, ["Backend"], ["Python", "SQL"], "0-2"
+    )
+    cv = session.add.call_args.args[0]
+    assert cv.candidate_id == candidate.id
+    assert cv.storage_path == f"cvs/{candidate.id}/{file_uuid}.pdf"
+    # Najpierw dezaktywacja poprzedniego aktywnego CV, potem zapis nowego.
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    assert await fake_redis.get(f"cv_upload:{file_uuid}") is None
+
+
+def test_save_without_draft_returns_404(candidate, session, ai) -> None:
+    response = _save(candidate, uuid4())
+
+    assert response.status_code == 404
+    ai.save_cv.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_draft_of_other_user_returns_404(candidate, session, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, make_user(UserRole.CANDIDATE, "hash"), file_uuid)
+
+    response = _save(candidate, file_uuid)
+
+    assert response.status_code == 404
+    ai.save_cv.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_rejected_by_ai_rolls_back(candidate, session, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+    ai.save_cv.side_effect = AIServiceResponseError(422, "Wrong experience format!")
+
+    response = _save(candidate, file_uuid, experience="10+")
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Wrong experience format!"}
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+    # Szkic zostaje, więc kandydat może poprawić atrybuty i spróbować ponownie.
+    assert await fake_redis.get(f"cv_upload:{file_uuid}") is not None
+
+
+@pytest.mark.asyncio
+async def test_save_when_ai_down_returns_503(candidate, session, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+    ai.save_cv.side_effect = AIServiceError("timeout")
+
+    assert _save(candidate, file_uuid).status_code == 503
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_already_saved_returns_409(candidate, session, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+    session.flush.side_effect = IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+    assert _save(candidate, file_uuid).status_code == 409
+    ai.save_cv.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_commit_failure_removes_cv_from_ai(candidate, session, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+    session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    with pytest.raises(OperationalError):
+        _save(candidate, file_uuid)
+
+    ai.delete_cv.assert_awaited_once_with(candidate.id, file_uuid)
+
+
+@pytest.mark.asyncio
+async def test_save_too_many_skills_returns_422(candidate, ai, fake_redis) -> None:
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+
+    response = _save(candidate, file_uuid, skills=[f"s{i}" for i in range(51)])
+
+    assert response.status_code == 422
+    ai.save_cv.assert_not_awaited()

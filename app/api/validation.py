@@ -9,7 +9,7 @@ import string
 from fastapi import HTTPException, UploadFile
 
 from app import antivirus
-from app.resources.constants import MAX_LOGO_BYTES
+from app.resources.constants import MAX_CV_BYTES, MAX_LOGO_BYTES
 from app.validators.base import InputValidator
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,26 @@ async def read_logo(file: UploadFile) -> tuple[bytes, str]:
     if content_type is None:
         raise HTTPException(415, "Unsupported file type, allowed: PNG, JPEG, WebP!")
     return data, content_type
+
+
+async def read_cv_pdf(file: UploadFile) -> bytes:
+    """Wczytuje wgrane CV i sprawdza, że to niepusty PDF w limicie rozmiaru.
+
+    Typ jest rozpoznawany po sygnaturze ``%PDF-`` na początku pliku, a nie po
+    rozszerzeniu ani ``Content-Type`` od klienta.
+
+    Raises:
+        HTTPException: 413, gdy plik jest większy niż ``MAX_CV_BYTES``,
+            415, gdy to nie PDF, 422, gdy plik jest pusty.
+    """
+    data = await file.read(MAX_CV_BYTES + 1)
+    if not data:
+        raise HTTPException(_ERROR_STATUS_CODE, "File is empty!")
+    if len(data) > MAX_CV_BYTES:
+        raise HTTPException(413, f"File is too large, max {MAX_CV_BYTES // (1024 * 1024)} MB!")
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(415, "Unsupported file type, only PDF is allowed!")
+    return data
 
 
 async def ensure_no_virus(data: bytes) -> None:

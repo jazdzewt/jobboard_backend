@@ -1,3 +1,80 @@
-from fastapi import APIRouter
+"""Endpointy CV kandydata: wgranie PDF do szkicu atrybutów i zapis zatwierdzonych atrybutów."""
+
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai_module_client import AIModuleClient
+from app.api.validation import ensure_no_virus, read_cv_pdf
+from app.database import get_db
+from app.dependencies import get_ai_module_client, get_redis, get_storage, require_role
+from app.models.domain import UserEntity, UserRole
+from app.models.schemas import CVDraftResponse, CVFileResponse, CVSaveRequest
+from app.rate_limit import upload_rate_limit
+from app.services import cvs as cv_service
+from app.storage import Storage
 
 router = APIRouter()
+
+_candidate = require_role(UserRole.CANDIDATE)
+
+
+@router.post(
+    "/process",
+    response_model=CVDraftResponse,
+    dependencies=[Depends(upload_rate_limit)],
+    summary="Wgranie CV (PDF) i propozycja atrybutów",
+)
+async def process_cv(
+    file: UploadFile,
+    consent: bool = Form(
+        description="Zgoda na przetwarzanie danych z CV (art. 22¹a Kodeksu pracy)."
+    ),
+    user: UserEntity = Depends(_candidate),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+    storage: Storage = Depends(get_storage),
+    redis: Redis = Depends(get_redis),
+):
+    """Skanuje PDF antywirusem, wysyła go do modułu AI i zwraca szkic atrybutów.
+
+    Kandydat sprawdza i poprawia atrybuty (kategorie, skille, doświadczenie),
+    a potem zatwierdza je w ``POST /api/cvs/save`` z otrzymanym ``file_uuid``
+    w ciągu godziny. Do tego czasu CV nie jest zapisane.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 413 przy za dużym pliku,
+            415, gdy to nie PDF, 422 bez zgody, przy pustym pliku, wykrytym
+            zagrożeniu albo niedozwolonej treści, 429 po przekroczeniu limitu
+            wgrywania, 502/503, gdy moduł AI, antywirus, magazyn albo Redis
+            nie działa.
+    """
+    if not consent:
+        raise HTTPException(422, "Consent to processing CV data is required!")
+
+    data = await read_cv_pdf(file)
+    await ensure_no_virus(data)
+
+    return await cv_service.process_cv(
+        user, data, cv_service.clean_filename(file.filename), ai_module_client, storage, redis
+    )
+
+
+@router.post("/save", response_model=CVFileResponse, summary="Zapis CV z zatwierdzonymi atrybutami")
+async def save_cv(
+    body: CVSaveRequest,
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+    redis: Redis = Depends(get_redis),
+):
+    """Zapisuje CV ze szkicu z ``/process`` z atrybutami zatwierdzonymi przez kandydata.
+
+    Nowe CV staje się aktywnym CV kandydata (poprzednie jest dezaktywowane).
+    Moduł AI zapisuje CV w tle, więc dopasowania do ofert pojawiają się chwilę później.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak szkicu lub wygasł,
+            409, gdy to CV jest już zapisane, 422 przy niepoprawnych atrybutach,
+            502/503, gdy moduł AI albo Redis nie działa.
+    """
+    return await cv_service.save_cv(db, user, body, ai_module_client, redis)

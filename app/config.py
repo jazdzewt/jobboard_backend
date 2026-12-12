@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     s3_access_key: SecretStr
     s3_secret_key: SecretStr
 
+    # Moduł AI (repozytorium jobboard, zob. app.ai_module_client). Też domyślnie startuje
+    # na porcie 8000, więc jeden z nich trzeba uruchomić na innym porcie.
+    ai_base_url: str = "http://localhost:8001"
+    # Odczyt jest długi, bo przetwarzanie CV czeka na LLM.
+    ai_timeout: float = 120
+    ai_connect_timeout: float = 5
+
     redis_url: str = "redis://localhost:6380/0"
     redis_timeout: float = 1
 

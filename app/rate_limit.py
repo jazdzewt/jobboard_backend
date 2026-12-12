@@ -182,7 +182,7 @@ delete_account_rate_limit = RateLimiter(
     window_seconds=DELETE_ACCOUNT_RATE_WINDOW_SECONDS,
 )
 
-# Wgrywanie plików skanowanych przez ClamAV (logo firmy).
+# Wgrywanie plików skanowanych przez ClamAV (logo firmy, CV).
 upload_rate_limit = RateLimiter(
     scope="upload", limit=UPLOAD_RATE_LIMIT, window_seconds=UPLOAD_RATE_WINDOW_SECONDS
 )

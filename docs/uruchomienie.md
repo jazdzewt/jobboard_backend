@@ -17,8 +17,9 @@ Polecenia są podane dla Windows (PowerShell). Na Linuksie i macOS zamiast
 
   Baza stoi na porcie `5433`, bo `5432` zajmuje baza modułu `jobboard`.
   Z tego samego powodu Redis stoi na `6380` (`6379` zajmuje Redis modułu `jobboard`).
-  Redis trzyma tylko liczniki limitera żądań i czasowe bany adresów IP. Nic nie zapisuje
-  na dysk, więc restart kontenera zdejmuje wszystkie bany.
+  Redis trzyma tylko liczniki limitera żądań, czasowe bany adresów IP i godzinne szkice
+  CV (między `/api/cvs/process` a `/save`). Nic nie zapisuje na dysk, więc restart
+  kontenera zdejmuje wszystkie bany i kasuje niezapisane szkice.
   ClamAV potrzebuje około 1,5–3 GB RAM. Przy niskim limicie pamięci w Docker Desktop
   kontener może się restartować.
   SeaweedFS przechowuje pliki (CV) w wolumenie `seaweedfs_data`. Backend łączy się z nim
@@ -42,6 +43,9 @@ Potem uzupełnij `.env`:
 - `DATABASE_URL`: zamień `<...>` na wartości z `.env`, np.
   `postgresql+asyncpg://jobboard_backend:<hasło>@localhost:5433/jobboard_backend_db`.
   Ta zmienna nie ma wartości domyślnej, więc bez niej aplikacja ani testy nie wystartują.
+- `AI_BASE_URL`: adres modułu AI (repozytorium `jobboard`), do którego backend wysyła CV.
+  Oba API domyślnie startują na porcie `8000`, więc moduł AI uruchom na innym
+  (`--port 8001`). Bez działającego modułu AI dodawanie CV zwraca `503`.
 - `CLAMAV_*`, `REDIS_*`, `S3_PORT`, `S3_ENDPOINT_URL`, `S3_BUCKET`: wartości z `.env.example` pasują
   do kontenerów z `docker-compose.yml`. Bucket `S3_BUCKET` API tworzy samo przy starcie.
 - `RATE_LIMIT_SECRET`: losowy klucz, którym limiter hashuje adresy IP w Redisie.

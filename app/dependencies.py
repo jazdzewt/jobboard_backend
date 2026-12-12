@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai_module_client import AIModuleClient
 from app.database import get_db
 from app.models.domain import UserEntity, UserRole
 from app.storage import Storage
@@ -24,13 +25,18 @@ _INVALID_TOKEN = HTTPException(
 
 
 def get_redis(request: Request) -> Redis:
-    """Klient Redisa (liczniki limitera żądań), utworzony przy starcie aplikacji."""
+    """Klient Redisa (liczniki limitera żądań, szkice CV), utworzony przy starcie aplikacji."""
     return request.app.state.redis
 
 
 def get_storage(request: Request) -> Storage:
     """Klient magazynu plików (SeaweedFS), utworzony przy starcie aplikacji."""
     return request.app.state.storage
+
+
+def get_ai_module_client(request: Request) -> AIModuleClient:
+    """Klient HTTP modułu AI, utworzony przy starcie aplikacji."""
+    return request.app.state.ai_module_client
 
 
 def get_blacklist_validator(request: Request) -> InputValidator:
