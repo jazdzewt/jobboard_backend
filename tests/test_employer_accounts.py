@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models.domain import UserRole
-from app.security import hash_password
+from app.passwords import hash_password
 from tests.conftest import bearer, make_user
 
 client = TestClient(app)

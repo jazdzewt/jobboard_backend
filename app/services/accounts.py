@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import UserEntity, UserRole
-from app.security import hash_password, verify_and_update_password
+from app.passwords import hash_password, verify_and_update_password
 
 
 async def build_user(db: AsyncSession, email: str, password: str, role: UserRole) -> UserEntity:

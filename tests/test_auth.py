@@ -16,8 +16,9 @@ from app.config import settings
 from app.dependencies import require_role
 from app.main import app
 from app.models.domain import UserEntity, UserRole
+from app.passwords import hash_password
 from app.rate_limit import login_rate_limit
-from app.security import create_access_token, decode_access_token, hash_password
+from app.tokens import create_access_token, decode_access_token
 
 client = TestClient(app)
 

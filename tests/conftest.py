@@ -13,7 +13,7 @@ from app.database import get_db
 from app.dependencies import get_redis, get_storage
 from app.main import app
 from app.models.domain import CompanyEntity, UserEntity, UserRole
-from app.security import create_access_token
+from app.tokens import create_access_token
 
 
 @pytest_asyncio.fixture(autouse=True)

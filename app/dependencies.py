@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.domain import UserEntity, UserRole
-from app.security import decode_access_token
 from app.storage import Storage
+from app.tokens import decode_access_token
 
 # Odczytuje token z nagłówka ``Authorization: Bearer <token>``. ``auto_error=False``:
 # brak nagłówka obsługujemy sami, żeby zawsze zwracać 401 z ``WWW-Authenticate``.

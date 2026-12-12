@@ -9,8 +9,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.models.domain import UserEntity, UserRole
+from app.passwords import hash_password
 from app.resources.constants import DELETE_ACCOUNT_RATE_LIMIT
-from app.security import hash_password
 from tests.conftest import bearer, make_user
 
 client = TestClient(app)
