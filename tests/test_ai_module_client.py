@@ -118,3 +118,97 @@ async def test_delete_all_cvs_server_error_raises() -> None:
 
     with pytest.raises(AIServiceResponseError):
         await _client(handler).delete_all_cvs(uuid4())
+
+
+@pytest.mark.asyncio
+async def test_process_offer_sends_json() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"skills_required": ["Python"]})
+
+    result = await _client(handler).process_offer(company_uuid, offer_uuid, "Dev", "Opis")
+
+    assert result == {"skills_required": ["Python"]}
+    assert seen[0].method == "POST"
+    assert seen[0].url.path == "/offers/process"
+    assert httpx.Response(200, content=seen[0].read()).json() == {
+        "company_uuid": str(company_uuid),
+        "offer_uuid": str(offer_uuid),
+        "title": "Dev",
+        "description": "Opis",
+    }
+
+
+@pytest.mark.asyncio
+async def test_save_offer_sends_json() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": "Offer added to the queue!"})
+
+    await _client(handler).save_offer(
+        company_uuid, offer_uuid, ["Backend"], ["Python"], ["Docker"], None
+    )
+
+    assert seen[0].url.path == "/offers/save"
+    assert httpx.Response(200, content=seen[0].read()).json() == {
+        "company_uuid": str(company_uuid),
+        "offer_uuid": str(offer_uuid),
+        "job_categories": ["Backend"],
+        "skills_required": ["Python"],
+        "skills_optional": ["Docker"],
+        "experience": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_delete_offer_sends_company_in_form() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="deleted")
+
+    await _client(handler).delete_offer(company_uuid, offer_uuid)
+
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == f"/offers/delete/{offer_uuid}"
+    assert str(company_uuid).encode() in seen[0].read()
+
+
+@pytest.mark.asyncio
+async def test_delete_all_offers_calls_delete_all() -> None:
+    company_uuid = uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="2 offers deleted")
+
+    await _client(handler).delete_all_offers(company_uuid)
+
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == f"/offers/delete_all/{company_uuid}"
+
+
+@pytest.mark.asyncio
+async def test_delete_all_offers_without_offers_is_not_an_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "Offers not found!"})
+
+    await _client(handler).delete_all_offers(uuid4())
+
+
+@pytest.mark.asyncio
+async def test_delete_all_offers_server_error_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"detail": "Internal Server Error"})
+
+    with pytest.raises(AIServiceResponseError):
+        await _client(handler).delete_all_offers(uuid4())

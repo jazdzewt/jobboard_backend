@@ -6,16 +6,16 @@ from redis.asyncio import Redis
 
 from app.ai_module_client import connect_ai_module_client
 from app.api.routes import (
-    accounts,
     admin,
-    applications,
     auth,
     constants,
-    cvs,
     employer_accounts,
     employer_offers,
     health,
-    offers,
+    user_accounts,
+    user_applications,
+    user_cvs,
+    user_offers,
 )
 from app.config import settings
 from app.database import engine, init_db
@@ -80,7 +80,7 @@ _rate_limited = [Depends(api_rate_limit)]
 
 app.include_router(auth.router, prefix="/api/auth", tags=["Auth"], dependencies=_rate_limited)
 app.include_router(
-    accounts.router, prefix="/api/accounts", tags=["Accounts"], dependencies=_rate_limited
+    user_accounts.router, prefix="/api/accounts", tags=["Accounts"], dependencies=_rate_limited
 )
 app.include_router(
     employer_accounts.router,
@@ -88,7 +88,9 @@ app.include_router(
     tags=["Employer accounts"],
     dependencies=_rate_limited,
 )
-app.include_router(offers.router, prefix="/api/offers", tags=["Offers"], dependencies=_rate_limited)
+app.include_router(
+    user_offers.router, prefix="/api/offers", tags=["Offers"], dependencies=_rate_limited
+)
 app.include_router(
     employer_offers.router,
     prefix="/api/employer/offers",
@@ -96,12 +98,12 @@ app.include_router(
     dependencies=_rate_limited,
 )
 app.include_router(
-    applications.router,
+    user_applications.router,
     prefix="/api/applications",
     tags=["Applications"],
     dependencies=_rate_limited,
 )
-app.include_router(cvs.router, prefix="/api/cvs", tags=["CVs"], dependencies=_rate_limited)
+app.include_router(user_cvs.router, prefix="/api/cvs", tags=["CVs"], dependencies=_rate_limited)
 app.include_router(
     constants.router, prefix="/api/constants", tags=["Constants"], dependencies=_rate_limited
 )

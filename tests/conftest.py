@@ -17,7 +17,7 @@ from app.dependencies import (
     get_storage,
 )
 from app.main import app
-from app.models.domain import CompanyEntity, UserEntity, UserRole
+from app.models.domain import CompanyEntity, JobOfferEntity, UserEntity, UserRole
 from app.tokens import create_access_token
 from app.validators.blacklist_validator import BlacklistValidator
 
@@ -51,6 +51,7 @@ def fake_storage() -> Iterator[MagicMock]:
     """Atrapa magazynu plików, więc testy nie potrzebują SeaweedFS."""
     storage = MagicMock()
     storage.put = AsyncMock()
+    storage.delete = AsyncMock()
     storage.delete_prefix = AsyncMock(return_value=0)
     app.dependency_overrides[get_storage] = lambda: storage
     yield storage
@@ -65,6 +66,10 @@ def fake_ai_module_client() -> Iterator[MagicMock]:
     ai_module_client.save_cv = AsyncMock(return_value={"status": "CV added to the queue!"})
     ai_module_client.delete_cv = AsyncMock()
     ai_module_client.delete_all_cvs = AsyncMock()
+    ai_module_client.process_offer = AsyncMock(return_value={})
+    ai_module_client.save_offer = AsyncMock(return_value={"status": "Offer added to the queue!"})
+    ai_module_client.delete_offer = AsyncMock()
+    ai_module_client.delete_all_offers = AsyncMock()
     app.dependency_overrides[get_ai_module_client] = lambda: ai_module_client
     yield ai_module_client
     app.dependency_overrides.pop(get_ai_module_client, None)
@@ -81,9 +86,9 @@ def _fake_session(email_taken: bool) -> MagicMock:
 
     async def refresh(entity: object) -> None:
         # Bez bazy te pola są po ``commit`` puste (w modelu są typowane jako niepuste).
-        if isinstance(entity, (UserEntity, CompanyEntity)):
+        if isinstance(entity, (UserEntity, CompanyEntity, JobOfferEntity)):
             entity.id = entity.id or uuid4()
-        if isinstance(entity, UserEntity):
+        if isinstance(entity, (UserEntity, JobOfferEntity)):
             entity.created_at = entity.created_at or datetime.now(UTC)
 
     session.refresh = AsyncMock(side_effect=refresh)

@@ -2,10 +2,12 @@
 
 import asyncio
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.ai_module_client import AIServiceError
 from app.main import app
 from app.models.domain import UserRole
 from app.passwords import hash_password
@@ -95,7 +97,52 @@ def test_delete_employer_account_removes_current_user(session) -> None:
     session.commit.assert_awaited_once()
 
 
-def test_delete_employer_account_wrong_password_returns_403(session) -> None:
+def test_delete_employer_account_removes_offers_from_ai_before_db(
+    session, fake_ai_module_client
+) -> None:
+    user = make_user(UserRole.EMPLOYER, PASSWORD_HASH)
+    company_id = uuid4()
+    session.get = AsyncMock(return_value=user)
+    session.scalar = AsyncMock(return_value=company_id)
+    calls: list[str] = []
+    fake_ai_module_client.delete_all_offers.side_effect = lambda *_: calls.append("ai")
+    session.execute.side_effect = lambda *_: calls.append("db")
+
+    response = _delete(user)
+
+    assert response.status_code == 200
+    fake_ai_module_client.delete_all_offers.assert_awaited_once_with(company_id)
+    assert calls == ["ai", "db"]
+
+
+def test_delete_employer_account_without_company_skips_ai(session, fake_ai_module_client) -> None:
+    user = make_user(UserRole.EMPLOYER, PASSWORD_HASH)
+    session.get = AsyncMock(return_value=user)
+    session.scalar = AsyncMock(return_value=None)
+
+    response = _delete(user)
+
+    assert response.status_code == 200
+    fake_ai_module_client.delete_all_offers.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
+def test_delete_employer_account_when_ai_module_down_keeps_account(
+    session, fake_ai_module_client
+) -> None:
+    user = make_user(UserRole.EMPLOYER, PASSWORD_HASH)
+    session.get = AsyncMock(return_value=user)
+    session.scalar = AsyncMock(return_value=uuid4())
+    fake_ai_module_client.delete_all_offers.side_effect = AIServiceError("connection refused")
+
+    response = _delete(user)
+
+    assert response.status_code == 503
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+def test_delete_employer_account_wrong_password_returns_403(session, fake_ai_module_client) -> None:
     user = make_user(UserRole.EMPLOYER, PASSWORD_HASH)
     session.get = AsyncMock(return_value=user)
 
@@ -103,6 +150,7 @@ def test_delete_employer_account_wrong_password_returns_403(session) -> None:
 
     assert response.status_code == 403
     session.execute.assert_not_awaited()
+    fake_ai_module_client.delete_all_offers.assert_not_awaited()
 
 
 def test_delete_employer_account_as_candidate_returns_403(session) -> None:

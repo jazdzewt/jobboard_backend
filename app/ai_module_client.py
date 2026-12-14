@@ -1,8 +1,8 @@
 """Asynchroniczny klient HTTP modułu AI (``jobboard``) przez ``httpx``.
 
-Moduł AI wyciąga z CV atrybuty (kategorie, skille, doświadczenie), trzyma CV
-z embeddingami i liczy dopasowania do ofert. Identyfikatory (``user_uuid``,
-``file_uuid``) nadaje backend. Klient powstaje raz przy starcie aplikacji
+Moduł AI wyciąga z CV i ofert atrybuty (kategorie, skille, doświadczenie), trzyma
+je z embeddingami i liczy dopasowania CV do ofert. Identyfikatory (``user_uuid``,
+``file_uuid``, ``company_uuid``, ``offer_uuid``) nadaje backend. Klient powstaje raz przy starcie aplikacji
 (``connect_ai_module_client`` w ``lifespan``) i jest dostępny w endpointach przez
 zależność ``get_ai_module_client``.
 """
@@ -36,7 +36,7 @@ class AIServiceResponseError(AIServiceError):
 
 
 class AIModuleClient:
-    """Wywołania endpointów ``/cvs`` modułu AI.
+    """Wywołania endpointów ``/cvs`` i ``/offers`` modułu AI.
 
     Każdy błąd połączenia jest zamieniany na ``AIServiceError``, a odpowiedź
     z błędem na ``AIServiceResponseError``, żeby reszta aplikacji nie zależała od ``httpx``.
@@ -136,11 +136,94 @@ class AIModuleClient:
             if e.status_code != 404:
                 raise
 
+    async def process_offer(
+        self, company_uuid: UUID, offer_uuid: UUID, title: str, description: str
+    ) -> dict[str, Any]:
+        """Wysyła treść oferty do ``POST /offers/process`` i zwraca szkic atrybutów.
+
+        Moduł AI moderuje tytuł i opis, wyciąga przez LLM kategorie, skille wymagane
+        i opcjonalne oraz doświadczenie, a treść trzyma jako szkic czekający na ``save_offer``.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy odrzucił ofertę (422 przy niedozwolonej treści,
+                409, gdy oferta o tym ``offer_uuid`` już istnieje).
+        """
+        return await self._request(
+            "POST",
+            "/offers/process",
+            json={
+                "company_uuid": str(company_uuid),
+                "offer_uuid": str(offer_uuid),
+                "title": title,
+                "description": description,
+            },
+        )
+
+    async def save_offer(
+        self,
+        company_uuid: UUID,
+        offer_uuid: UUID,
+        job_categories: list[str],
+        skills_required: list[str],
+        skills_optional: list[str],
+        experience: str | None,
+    ) -> dict[str, Any]:
+        """Zatwierdza atrybuty szkicu oferty przez ``POST /offers/save``.
+
+        Sukces oznacza przyjęcie do kolejki: oferta pojawia się w module AI chwilę
+        później jako aktywna i wtedy liczone są dopasowania.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy odrzucił atrybuty (422), nie ma szkicu (404)
+                albo oferta już istnieje lub jest zapisywana (409).
+        """
+        return await self._request(
+            "POST",
+            "/offers/save",
+            json={
+                "company_uuid": str(company_uuid),
+                "offer_uuid": str(offer_uuid),
+                "job_categories": job_categories,
+                "skills_required": skills_required,
+                "skills_optional": skills_optional,
+                "experience": experience,
+            },
+        )
+
+    async def delete_offer(self, company_uuid: UUID, offer_uuid: UUID) -> None:
+        """Usuwa ofertę z modułu AI (``DELETE /offers/delete/{offer_uuid}``).
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404).
+        """
+        await self._request(
+            "DELETE", f"/offers/delete/{offer_uuid}", data={"company_uuid": str(company_uuid)}
+        )
+
+    async def delete_all_offers(self, company_uuid: UUID) -> None:
+        """Usuwa wszystkie oferty firmy z modułu AI (``DELETE /offers/delete_all/{company_uuid}``).
+
+        Moduł AI usuwa razem z ofertami powiązania ze skillami i wyniki dopasowań.
+        Gdy firma nie ma tam żadnej oferty (404), nie ma czego usuwać i to nie jest błąd.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy odrzucił żądanie z innym kodem niż 404.
+        """
+        try:
+            await self._request("DELETE", f"/offers/delete_all/{company_uuid}")
+        except AIServiceResponseError as e:
+            if e.status_code != 404:
+                raise
+
 
 @asynccontextmanager
 async def connect_ai_module_client() -> AsyncGenerator[AIModuleClient]:
     """Otwiera klienta HTTP modułu AI na czas działania aplikacji i zamyka go przy wyjściu."""
-    # Długi timeout odczytu: ``/cvs/process`` czeka na ekstrakcję atrybutów przez LLM.
+    # Długi timeout odczytu: ``/cvs/process`` i ``/offers/process`` czekają na ekstrakcję atrybutów przez LLM.
     timeout = httpx.Timeout(settings.ai_timeout, connect=settings.ai_connect_timeout)
     async with httpx.AsyncClient(base_url=settings.ai_base_url, timeout=timeout) as client:
         yield AIModuleClient(client)

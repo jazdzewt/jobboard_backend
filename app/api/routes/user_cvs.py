@@ -1,4 +1,6 @@
-"""Endpointy CV kandydata: wgranie PDF do szkicu atrybutów i zapis zatwierdzonych atrybutów."""
+"""Endpointy CV kandydata: wgranie PDF do szkicu atrybutów, zapis atrybutów i usuwanie CV."""
+
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from redis.asyncio import Redis
@@ -10,7 +12,7 @@ from app.database import get_db
 from app.dependencies import get_ai_module_client, get_redis, get_storage, require_role
 from app.models.domain import UserEntity, UserRole
 from app.models.schemas import CVDraftResponse, CVFileResponse, CVSaveRequest
-from app.rate_limit import upload_rate_limit
+from app.rate_limit import ai_module_rate_limit
 from app.services import cvs as cv_service
 from app.storage import Storage
 
@@ -22,7 +24,7 @@ _candidate = require_role(UserRole.CANDIDATE)
 @router.post(
     "/process",
     response_model=CVDraftResponse,
-    dependencies=[Depends(upload_rate_limit)],
+    dependencies=[Depends(ai_module_rate_limit)],
     summary="Wgranie CV (PDF) i propozycja atrybutów",
 )
 async def process_cv(
@@ -45,7 +47,7 @@ async def process_cv(
         HTTPException: 401/403 jak w ``require_role``, 413 przy za dużym pliku,
             415, gdy to nie PDF, 422 bez zgody, przy pustym pliku, wykrytym
             zagrożeniu albo niedozwolonej treści, 429 po przekroczeniu limitu
-            wgrywania, 502/503, gdy moduł AI, antywirus, magazyn albo Redis
+            żądań do modułu AI, 502/503, gdy moduł AI, antywirus, magazyn albo Redis
             nie działa.
     """
     if not consent:
@@ -59,7 +61,12 @@ async def process_cv(
     )
 
 
-@router.post("/save", response_model=CVFileResponse, summary="Zapis CV z zatwierdzonymi atrybutami")
+@router.post(
+    "/save",
+    response_model=CVFileResponse,
+    dependencies=[Depends(ai_module_rate_limit)],
+    summary="Zapis CV z zatwierdzonymi atrybutami",
+)
 async def save_cv(
     body: CVSaveRequest,
     user: UserEntity = Depends(_candidate),
@@ -75,6 +82,29 @@ async def save_cv(
     Raises:
         HTTPException: 401/403 jak w ``require_role``, 404, gdy brak szkicu lub wygasł,
             409, gdy to CV jest już zapisane, 422 przy niepoprawnych atrybutach,
-            502/503, gdy moduł AI albo Redis nie działa.
+            429 po przekroczeniu limitu żądań do modułu AI, 502/503, gdy moduł AI albo Redis nie działa.
     """
     return await cv_service.save_cv(db, user, body, ai_module_client, redis)
+
+
+@router.delete("/delete/{cv_id}", summary="Usunięcie własnego CV")
+async def delete_cv(
+    cv_id: UUID,
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+    storage: Storage = Depends(get_storage),
+):
+    """Usuwa CV kandydata z bazy, z modułu AI (razem z dopasowaniami) i plik PDF.
+
+    Gdy to było aktywne CV, kandydat zostaje bez aktywnego CV. CV wysłanego
+    z aplikacją nie da się usunąć.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma takiego CV,
+            409, gdy CV jest dołączone do aplikacji, 502/503, gdy moduł AI nie działa
+            (wtedy CV zostaje).
+    """
+    await cv_service.delete_cv(db, user, cv_id, ai_module_client, storage)
+
+    return "CV successfully deleted!"

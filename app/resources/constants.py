@@ -20,6 +20,19 @@ CANDIDATE_NAME_MAX_LENGTH = 100
 COMPANY_NAME_MAX_LENGTH = 255
 COMPANY_DESCRIPTION_MAX_LENGTH = 5000
 
+# --- Oferty pracy ---
+
+# Tyle samo co kolumna job_offers.title (String(255)).
+OFFER_TITLE_MAX_LENGTH = 255
+OFFER_DESCRIPTION_MAX_LENGTH = 20000
+# Kolumny salary_min / salary_max to Numeric(12, 2), czyli najwyżej 10 cyfr przed przecinkiem.
+OFFER_SALARY_MAX = 10**10 - 1
+# Najdłuższy czas publikacji oferty, liczony od jej dodania.
+OFFER_MAX_DURATION_DAYS = 90
+# Ile czeka szkic oferty między /process a /save. Tyle samo co REDIS_DRAFT_TTL w module AI,
+# bo po tym czasie znika tam szkic i /save i tak by się nie udał.
+OFFER_DRAFT_TTL_SECONDS = 60 * 60
+
 # --- Miasta (zob. app.cities) ---
 
 # Preferowane miasto kandydata; tyle samo co kolumna ``candidate_profiles.preferred_city``.
@@ -47,7 +60,7 @@ CV_FILENAME_MAX_LENGTH = 255
 # Ile czeka szkic CV między /process a /save. Tyle samo co REDIS_DRAFT_TTL w module AI,
 # bo po tym czasie znika tam szkic i /save i tak by się nie udał.
 CV_DRAFT_TTL_SECONDS = 60 * 60
-# Luźne limity rozmiaru atrybutów w /save, chroniące przed ogromnymi żądaniami.
+# Luźne limity rozmiaru atrybutów w /save (CV i ofert), chroniące przed ogromnymi żądaniami.
 # Właściwe reguły (lista kategorii, maks. liczba i długość skilli) sprawdza moduł AI.
 CV_ATTRIBUTE_MAX_ITEMS = 50
 CV_ATTRIBUTE_MAX_LENGTH = 100
@@ -77,10 +90,15 @@ LOGIN_RATE_WINDOW_SECONDS = 15 * 60
 DELETE_ACCOUNT_RATE_LIMIT = 5
 DELETE_ACCOUNT_RATE_WINDOW_SECONDS = 15 * 60
 
-# Wgrywanie plików (logo firmy, CV; wspólny limit). Każdy plik jest skanowany przez ClamAV, więc limit
+# Wgrywanie logo firmy. Każdy plik jest skanowany przez ClamAV, więc limit
 # chroni antywirusa przed zalaniem żądaniami.
 UPLOAD_RATE_LIMIT = 20
 UPLOAD_RATE_WINDOW_SECONDS = 60 * 60
+
+# Żądania do modułu AI: /process i /save dla CV i ofert (wspólny limit). /process wywołuje
+# LLM. Jedno CV albo jedna oferta to dwa żądania, więc to około 30 na godzinę.
+AI_MODULE_RATE_LIMIT = 60
+AI_MODULE_RATE_WINDOW_SECONDS = 60 * 60
 
 # --- Bany IP (zob. app.rate_limit) ---
 

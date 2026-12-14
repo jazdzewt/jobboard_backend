@@ -14,7 +14,7 @@ from app import antivirus
 from app.ai_module_client import AIServiceError, AIServiceResponseError
 from app.main import app
 from app.models.domain import CVFileEntity, UserEntity, UserRole
-from app.resources.constants import CV_DRAFT_TTL_SECONDS, MAX_CV_BYTES
+from app.resources.constants import AI_MODULE_RATE_LIMIT, CV_DRAFT_TTL_SECONDS, MAX_CV_BYTES
 from app.services.cvs import clean_filename
 from app.storage import StorageError
 from tests.conftest import bearer, make_user
@@ -341,3 +341,92 @@ async def test_save_too_many_skills_returns_422(candidate, ai, fake_redis) -> No
 
     assert response.status_code == 422
     ai.save_cv.assert_not_awaited()
+
+
+def test_save_rate_limit(candidate, ai) -> None:
+    for _ in range(AI_MODULE_RATE_LIMIT):
+        assert _save(candidate, uuid4()).status_code == 404
+
+    assert _save(candidate, uuid4()).status_code == 429
+    ai.save_cv.assert_not_awaited()
+
+
+# --- usuwanie ---
+
+
+def _deleted(session: MagicMock, value) -> None:
+    """Wynik ``DELETE ... RETURNING``: ``value`` albo ``None``, gdy nic nie usunięto."""
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = value
+    session.execute = AsyncMock(return_value=result)
+
+
+def _delete_cv(user: UserEntity, cv_id: UUID):
+    return client.delete(f"{URL}/delete/{cv_id}", headers=bearer(user))
+
+
+def test_delete_cv_removes_from_db_ai_and_storage(candidate, session, ai, storage) -> None:
+    cv_id = uuid4()
+    path = f"cvs/{candidate.id}/{cv_id}.pdf"
+    _deleted(session, path)
+
+    response = _delete_cv(candidate, cv_id)
+
+    assert response.status_code == 200
+    statement = session.execute.call_args.args[0]
+    assert str(statement).startswith("DELETE FROM cv_files")
+    ai.delete_cv.assert_awaited_once_with(candidate.id, cv_id)
+    session.commit.assert_awaited_once()
+    storage.delete.assert_awaited_once_with(path)
+
+
+def test_delete_cv_not_found_returns_404(candidate, session, ai, storage) -> None:
+    _deleted(session, None)
+
+    assert _delete_cv(candidate, uuid4()).status_code == 404
+    ai.delete_cv.assert_not_awaited()
+    session.commit.assert_not_awaited()
+    storage.delete.assert_not_awaited()
+
+
+def test_delete_cv_attached_to_application_returns_409(candidate, session, ai) -> None:
+    session.execute = AsyncMock(side_effect=IntegrityError("DELETE", {}, Exception("fk")))
+
+    assert _delete_cv(candidate, uuid4()).status_code == 409
+    session.rollback.assert_awaited_once()
+    ai.delete_cv.assert_not_awaited()
+
+
+def test_delete_cv_missing_in_ai_still_deletes(candidate, session, ai, storage) -> None:
+    _deleted(session, "cvs/x/y.pdf")
+    ai.delete_cv.side_effect = AIServiceResponseError(404, "File not found!")
+
+    assert _delete_cv(candidate, uuid4()).status_code == 200
+    session.commit.assert_awaited_once()
+    storage.delete.assert_awaited_once()
+
+
+def test_delete_cv_when_ai_down_keeps_cv(candidate, session, ai, storage) -> None:
+    _deleted(session, "cvs/x/y.pdf")
+    ai.delete_cv.side_effect = AIServiceError("connection refused")
+
+    assert _delete_cv(candidate, uuid4()).status_code == 503
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+    storage.delete.assert_not_awaited()
+
+
+def test_delete_cv_storage_failure_still_succeeds(candidate, session, ai, storage) -> None:
+    _deleted(session, "cvs/x/y.pdf")
+    storage.delete.side_effect = StorageError("down")
+
+    assert _delete_cv(candidate, uuid4()).status_code == 200
+    session.commit.assert_awaited_once()
+
+
+def test_delete_cv_as_employer_returns_403(session, ai) -> None:
+    user = make_user(UserRole.EMPLOYER, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _delete_cv(user, uuid4()).status_code == 403
+    ai.delete_cv.assert_not_awaited()

@@ -146,9 +146,11 @@ hasło -> /cvs/delete_all/{user_uuid} w module AI (przed bazą; gdy AI nie dzia�
 503 i konto zostaje) -> baza -> pliki cvs/{user_id}/ w SeaweedFS (po commicie,
 błąd tylko w logach).
 
+Pracodawca (zrobione, app/services/companies.py: delete_employer_account):
+hasło -> /offers/delete_all/{company_uuid} w module AI (przed bazą; gdy AI nie działa,
+503 i konto zostaje) -> baza.
+
 Zostało:
-- Pracodawca: gdy oferty zaczną trafiać do modułu AI, przed usunięciem konta
-  wywołać /offers/delete_all/{company_uuid} (tak samo jak dla kandydata).
 - Usunięcie pracodawcy kasuje też aplikacje kandydatów na jego oferty -
   rozważyć powiadomienie kandydatów albo zamknięcie ofert zamiast kasowania.
 - Luka przy kandydacie: /cvs/save i zaraz potem usunięcie konta - worker modułu AI

@@ -37,6 +37,8 @@ from redis.exceptions import RedisError
 from app.config import settings
 from app.dependencies import get_redis
 from app.resources.constants import (
+    AI_MODULE_RATE_LIMIT,
+    AI_MODULE_RATE_WINDOW_SECONDS,
     API_RATE_LIMIT,
     API_RATE_WINDOW_SECONDS,
     BAN_SECONDS,
@@ -182,7 +184,12 @@ delete_account_rate_limit = RateLimiter(
     window_seconds=DELETE_ACCOUNT_RATE_WINDOW_SECONDS,
 )
 
-# Wgrywanie plików skanowanych przez ClamAV (logo firmy, CV).
+# Wgrywanie logo firmy (plik skanowany przez ClamAV).
 upload_rate_limit = RateLimiter(
     scope="upload", limit=UPLOAD_RATE_LIMIT, window_seconds=UPLOAD_RATE_WINDOW_SECONDS
+)
+
+# Żądania do modułu AI (/process i /save dla CV i ofert, wspólnie).
+ai_module_rate_limit = RateLimiter(
+    scope="ai", limit=AI_MODULE_RATE_LIMIT, window_seconds=AI_MODULE_RATE_WINDOW_SECONDS
 )

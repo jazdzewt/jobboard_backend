@@ -1,0 +1,483 @@
+"""Testy dodawania ofert pracy (``/api/employer/offers/process`` i ``/save``) bez bazy i modułu AI."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID, uuid4
+
+import pytest
+from fakeredis import FakeAsyncRedis
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from app.ai_module_client import AIServiceError, AIServiceResponseError
+from app.main import app
+from app.models.domain import CompanyEntity, JobOfferEntity, UserEntity, UserRole
+from app.resources.constants import (
+    AI_MODULE_RATE_LIMIT,
+    OFFER_DRAFT_TTL_SECONDS,
+    OFFER_MAX_DURATION_DAYS,
+)
+from tests.conftest import BLACKLISTED_WORD, bearer, make_user
+
+client = TestClient(app)
+
+URL = "/api/employer/offers"
+SAVE_BODY = {
+    "job_categories": ["Backend"],
+    "skills_required": ["Python", "SQL"],
+    "skills_optional": ["Docker"],
+    "experience": "3-5",
+}
+
+
+def _body(**overrides) -> dict:
+    fields = {
+        "title": "Python developer",
+        "description": "Praca nad backendem serwisu z ofertami.",
+        "work_mode": "hybrid",
+        "city": "  kraków",
+        "contract_type": "b2b",
+        "salary_min": "12000",
+        "salary_max": "18000.50",
+        "salary_period": "month",
+        "expires_at": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
+    }
+    return fields | overrides
+
+
+@pytest.fixture
+def ai(fake_ai_module_client) -> MagicMock:
+    """Atrapa modułu AI, która zwraca szkic atrybutów oferty."""
+    fake_ai_module_client.process_offer.return_value = {
+        "company_uuid": "ignored",
+        "offer_uuid": "ignored",
+        "title": "Python developer",
+        "job_categories": ["Backend"],
+        "skills_required": ["Python"],
+        "skills_optional": ["Docker"],
+        "experience": None,
+    }
+    return fake_ai_module_client
+
+
+@pytest.fixture
+def employer(session) -> tuple[UserEntity, CompanyEntity]:
+    """Zalogowany pracodawca i jego firma zwracana przez atrapę sesji."""
+    user = make_user(UserRole.EMPLOYER, "hash")
+    company = CompanyEntity(
+        id=uuid4(), owner_user_id=user.id, name="Firma", contact_email="kontakt@firma.pl"
+    )
+    session.get = AsyncMock(return_value=user)
+    session.scalar = AsyncMock(return_value=company)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    return user, company
+
+
+def _process(user: UserEntity, **overrides):
+    return client.post(f"{URL}/process", json=_body(**overrides), headers=bearer(user))
+
+
+async def _put_draft(redis: FakeAsyncRedis, company_id: UUID, offer_uuid: UUID, **overrides):
+    offer = _body(city="Kraków", **overrides)
+    await redis.set(
+        f"offer_upload:{offer_uuid}",
+        json.dumps({"company_id": str(company_id), "offer": offer}),
+    )
+
+
+def _save(user: UserEntity, offer_uuid: UUID, **overrides):
+    return client.post(
+        f"{URL}/save",
+        json={"offer_uuid": str(offer_uuid)} | SAVE_BODY | overrides,
+        headers=bearer(user),
+    )
+
+
+# --- /process ---
+
+
+@pytest.mark.asyncio
+async def test_process_sends_to_ai_and_stores_draft(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+
+    response = _process(user)
+
+    assert response.status_code == 200
+    body = response.json()
+    offer_uuid = UUID(body["offer_uuid"])
+    assert body == {
+        "offer_uuid": str(offer_uuid),
+        "title": "Python developer",
+        "job_categories": ["Backend"],
+        "skills_required": ["Python"],
+        "skills_optional": ["Docker"],
+        "experience": None,
+    }
+    ai.process_offer.assert_awaited_once_with(
+        company.id, offer_uuid, "Python developer", "Praca nad backendem serwisu z ofertami."
+    )
+
+    key = f"offer_upload:{offer_uuid}"
+    draft = json.loads(await fake_redis.get(key))
+    assert draft["company_id"] == str(company.id)
+    assert draft["offer"]["city"] == "Kraków"
+    assert draft["offer"]["salary_max"] == "18000.50"
+    assert 0 < await fake_redis.ttl(key) <= OFFER_DRAFT_TTL_SECONDS
+    # Nic nie trafia do bazy przed /save.
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"city": None},
+        {"city": "Atlantyda"},
+        {"salary_min": "20000", "salary_max": "10000"},
+        {"salary_min": "-1"},
+        {"salary_min": "1.001"},
+        {"salary_currency": "pln"},
+        {"work_mode": "moon"},
+        {"title": "   "},
+        {"expires_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat()},
+        {
+            "expires_at": (
+                datetime.now(UTC) + timedelta(days=OFFER_MAX_DURATION_DAYS + 1)
+            ).isoformat()
+        },
+        {"expires_at": "2030-01-01T12:00:00"},
+    ],
+)
+def test_process_rejects_invalid_data(employer, ai, overrides) -> None:
+    user, _ = employer
+
+    assert _process(user, **overrides).status_code == 422
+    ai.process_offer.assert_not_awaited()
+
+
+def test_process_remote_offer_without_city(employer, ai) -> None:
+    user, _ = employer
+
+    assert _process(user, work_mode="remote", city=None).status_code == 200
+
+
+@pytest.mark.parametrize("field", ["title", "description"])
+def test_process_rejects_blacklisted_word(employer, ai, field) -> None:
+    user, _ = employer
+
+    response = _process(user, **{field: f"Oferta ({BLACKLISTED_WORD})."})
+
+    assert response.status_code == 422
+    ai.process_offer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_rejected_by_ai_passes_error_and_stores_nothing(
+    employer, ai, fake_redis
+) -> None:
+    user, _ = employer
+    ai.process_offer.side_effect = AIServiceResponseError(422, "Inappropriate content!")
+
+    response = _process(user)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Inappropriate content!"}
+    assert await fake_redis.keys("offer_upload:*") == []
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (AIServiceError("connection refused"), 503),
+        (AIServiceResponseError(500, "Internal Server Error"), 502),
+    ],
+)
+def test_process_ai_failure(employer, ai, error, status) -> None:
+    user, _ = employer
+    ai.process_offer.side_effect = error
+
+    assert _process(user).status_code == status
+
+
+def test_process_without_company_returns_404(employer, session, ai) -> None:
+    user, _ = employer
+    session.scalar = AsyncMock(return_value=None)
+
+    assert _process(user).status_code == 404
+    ai.process_offer.assert_not_awaited()
+
+
+def test_process_rate_limit(employer, ai) -> None:
+    user, _ = employer
+
+    for _ in range(AI_MODULE_RATE_LIMIT):
+        assert _process(user).status_code == 200
+
+    assert _process(user).status_code == 429
+
+
+def test_process_as_candidate_returns_403(session, ai) -> None:
+    user = make_user(UserRole.CANDIDATE, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _process(user).status_code == 403
+    ai.process_offer.assert_not_awaited()
+
+
+def test_process_without_token_returns_401(ai) -> None:
+    assert client.post(f"{URL}/process", json=_body()).status_code == 401
+
+
+# --- /save ---
+
+
+@pytest.mark.asyncio
+async def test_save_confirms_in_ai_and_saves_active_offer(
+    employer, session, ai, fake_redis
+) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+
+    response = _save(user, offer_uuid)
+
+    assert response.status_code == 200
+    ai.save_offer.assert_awaited_once_with(
+        company.id, offer_uuid, ["Backend"], ["Python", "SQL"], ["Docker"], "3-5"
+    )
+    offer = session.add.call_args.args[0]
+    assert isinstance(offer, JobOfferEntity)
+    assert offer.id == offer_uuid
+    assert offer.company_id == company.id
+    assert offer.status == "active"
+    session.commit.assert_awaited_once()
+
+    body = response.json()
+    assert body["id"] == str(offer_uuid)
+    assert body["company_id"] == str(company.id)
+    assert body["city"] == "Kraków"
+    assert body["salary_currency"] == "PLN"
+    assert body["status"] == "active"
+    assert await fake_redis.get(f"offer_upload:{offer_uuid}") is None
+
+
+@pytest.mark.asyncio
+async def test_save_without_experience(employer, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+
+    assert _save(user, offer_uuid, experience=None).status_code == 200
+    assert ai.save_offer.call_args.args[5] is None
+
+
+def test_save_without_draft_returns_404(employer, session, ai) -> None:
+    user, _ = employer
+
+    assert _save(user, uuid4()).status_code == 404
+    ai.save_offer.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_draft_of_other_company_returns_404(employer, session, ai, fake_redis) -> None:
+    user, _ = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, uuid4(), offer_uuid)
+
+    assert _save(user, offer_uuid).status_code == 404
+    ai.save_offer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_expired_draft_data_returns_422(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(
+        fake_redis,
+        company.id,
+        offer_uuid,
+        expires_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+
+    response = _save(user, offer_uuid)
+
+    assert response.status_code == 422
+    assert "expires_at" in response.json()["detail"]
+    ai.save_offer.assert_not_awaited()
+    session.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_save_rejected_by_ai_rolls_back(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+    ai.save_offer.side_effect = AIServiceResponseError(422, "Wrong experience format!")
+
+    response = _save(user, offer_uuid, experience="10+")
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Wrong experience format!"}
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+    # Szkic zostaje, więc pracodawca może poprawić atrybuty i spróbować ponownie.
+    assert await fake_redis.get(f"offer_upload:{offer_uuid}") is not None
+
+
+@pytest.mark.asyncio
+async def test_save_when_ai_down_returns_503(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+    ai.save_offer.side_effect = AIServiceError("timeout")
+
+    assert _save(user, offer_uuid).status_code == 503
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_already_saved_returns_409(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+    session.flush.side_effect = IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+    assert _save(user, offer_uuid).status_code == 409
+    ai.save_offer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_commit_failure_removes_offer_from_ai(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+    session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    with pytest.raises(OperationalError):
+        _save(user, offer_uuid)
+
+    ai.delete_offer.assert_awaited_once_with(company.id, offer_uuid)
+
+
+@pytest.mark.asyncio
+async def test_save_too_many_skills_returns_422(employer, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+
+    response = _save(user, offer_uuid, skills_required=[f"s{i}" for i in range(51)])
+
+    assert response.status_code == 422
+    ai.save_offer.assert_not_awaited()
+
+
+def test_save_shares_rate_limit_with_process(employer, ai) -> None:
+    user, _ = employer
+
+    for _ in range(AI_MODULE_RATE_LIMIT):
+        assert _process(user).status_code == 200
+
+    assert _save(user, uuid4()).status_code == 429
+    ai.save_offer.assert_not_awaited()
+
+
+def test_save_as_candidate_returns_403(session, ai) -> None:
+    user = make_user(UserRole.CANDIDATE, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _save(user, uuid4()).status_code == 403
+    ai.save_offer.assert_not_awaited()
+
+
+def test_cvs_and_offers_share_ai_rate_limit(employer, ai) -> None:
+    user, _ = employer
+
+    for _ in range(AI_MODULE_RATE_LIMIT):
+        assert _process(user).status_code == 200
+
+    candidate = make_user(UserRole.CANDIDATE, "hash")
+    response = client.post(
+        "/api/cvs/save",
+        json={"file_uuid": str(uuid4()), "job_categories": [], "skills": [], "experience": "0"},
+        headers=bearer(candidate),
+    )
+    assert response.status_code == 429
+
+
+# --- usuwanie ---
+
+
+def _deleted(session: MagicMock, value) -> None:
+    """Wynik ``DELETE ... RETURNING``: ``value`` albo ``None``, gdy nic nie usunięto."""
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = value
+    session.execute = AsyncMock(return_value=result)
+
+
+def _delete_offer(user: UserEntity, offer_id: UUID):
+    return client.delete(f"{URL}/delete/{offer_id}", headers=bearer(user))
+
+
+def test_delete_offer_removes_from_db_and_ai(employer, session, ai) -> None:
+    user, company = employer
+    offer_id = uuid4()
+    _deleted(session, offer_id)
+
+    response = _delete_offer(user, offer_id)
+
+    assert response.status_code == 200
+    statement = session.execute.call_args.args[0]
+    assert str(statement).startswith("DELETE FROM job_offers")
+    params = statement.compile().params.values()
+    assert offer_id in params
+    assert company.id in params
+    ai.delete_offer.assert_awaited_once_with(company.id, offer_id)
+    session.commit.assert_awaited_once()
+
+
+def test_delete_offer_not_found_returns_404(employer, session, ai) -> None:
+    user, _ = employer
+    _deleted(session, None)
+
+    assert _delete_offer(user, uuid4()).status_code == 404
+    ai.delete_offer.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+def test_delete_offer_missing_in_ai_still_deletes(employer, session, ai) -> None:
+    user, _ = employer
+    _deleted(session, uuid4())
+    ai.delete_offer.side_effect = AIServiceResponseError(404, "Offer not found!")
+
+    assert _delete_offer(user, uuid4()).status_code == 200
+    session.commit.assert_awaited_once()
+
+
+def test_delete_offer_when_ai_down_keeps_offer(employer, session, ai) -> None:
+    user, _ = employer
+    _deleted(session, uuid4())
+    ai.delete_offer.side_effect = AIServiceError("connection refused")
+
+    assert _delete_offer(user, uuid4()).status_code == 503
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+
+
+def test_delete_offer_without_company_returns_404(employer, session, ai) -> None:
+    user, _ = employer
+    session.scalar = AsyncMock(return_value=None)
+
+    assert _delete_offer(user, uuid4()).status_code == 404
+    ai.delete_offer.assert_not_awaited()
+
+
+def test_delete_offer_as_candidate_returns_403(session, ai) -> None:
+    user = make_user(UserRole.CANDIDATE, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _delete_offer(user, uuid4()).status_code == 403
+    ai.delete_offer.assert_not_awaited()

@@ -9,8 +9,6 @@
 
 import json
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
@@ -18,7 +16,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +24,7 @@ from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceRespon
 from app.models.domain import CVFileEntity, UserEntity
 from app.models.schemas import CVDraftResponse, CVSaveRequest
 from app.resources.constants import CV_DRAFT_TTL_SECONDS, CV_FILENAME_MAX_LENGTH
+from app.services.ai_errors import ai_errors
 from app.storage import Storage, StorageError
 
 logger = logging.getLogger(__name__)
@@ -52,28 +51,6 @@ def clean_filename(filename: str | None) -> str:
     return name[:CV_FILENAME_MAX_LENGTH] or _DEFAULT_FILENAME
 
 
-@contextmanager
-def _ai_errors() -> Iterator[None]:
-    """Zamienia błędy modułu AI na odpowiedzi HTTP.
-
-    Odrzucenie przez moduł AI (4xx, np. 422 przy niedozwolonej treści) jest
-    przekazywane kandydatowi z tym samym kodem i komunikatem. Błąd serwera modułu AI
-    daje 502, a brak połączenia 503.
-    """
-    try:
-        yield
-    except AIServiceResponseError as e:
-        if 400 <= e.status_code < 500:
-            raise HTTPException(e.status_code, e.detail)
-        logger.error("AI service error %s: %s", e.status_code, e.detail)
-        if e.status_code == 503:
-            raise HTTPException(503, "CV analysis service is unavailable, try again later!")
-        raise HTTPException(502, e.detail if isinstance(e.detail, str) else "CV analysis failed!")
-    except AIServiceError:
-        logger.exception("AI service unavailable")
-        raise HTTPException(503, "CV analysis service is unavailable, try again later!")
-
-
 async def process_cv(
     user: UserEntity,
     data: bytes,
@@ -95,7 +72,7 @@ async def process_cv(
     consent_at = datetime.now(UTC)
     file_uuid = uuid4()
 
-    with _ai_errors():
+    with ai_errors("CV"):
         draft = await ai_module_client.process_cv(user.id, file_uuid, filename, data)
 
     storage_path = f"{_storage_prefix(user.id)}{file_uuid}.pdf"
@@ -196,7 +173,7 @@ async def save_cv(
         raise HTTPException(409, "This CV is already saved!")
 
     try:
-        with _ai_errors():
+        with ai_errors("CV"):
             await ai_module_client.save_cv(
                 user.id, body.file_uuid, body.job_categories, body.skills, body.experience
             )
@@ -233,13 +210,74 @@ async def _delete_from_ai(ai_module_client: AIModuleClient, user_id: UUID, file_
         logger.exception("Could not delete CV %s from AI service, data is out of sync", file_uuid)
 
 
+async def delete_cv(
+    db: AsyncSession,
+    user: UserEntity,
+    cv_id: UUID,
+    ai_module_client: AIModuleClient,
+    storage: Storage,
+) -> None:
+    """Usuwa CV kandydata z bazy, modułu AI (z dopasowaniami) i plik z magazynu.
+
+    Kolejność jak przy zapisie: ``DELETE`` w bazie (bez commita), potem moduł AI,
+    a na końcu commit. Dzięki temu CV wysłanego z aplikacją (klucz obcy bez
+    ``ondelete``) nie da się usunąć, zanim zniknie z modułu AI, a gdy moduł AI
+    nie działa, transakcja jest wycofywana i CV zostaje. Brak CV w module AI (404)
+    nie jest błędem: nie ma tam czego usuwać. Usunięcie aktywnego CV zostawia
+    kandydata bez aktywnego CV (tak samo w module AI). Plik jest usuwany po commicie,
+    a błąd magazynu jest tylko logowany.
+
+    Raises:
+        HTTPException: 404, gdy kandydat nie ma takiego CV, 409, gdy CV jest
+            dołączone do aplikacji, 502/503, gdy moduł AI nie działa.
+    """
+    try:
+        result = await db.execute(
+            delete(CVFileEntity)
+            .where(CVFileEntity.id == cv_id, CVFileEntity.candidate_id == user.id)
+            .returning(CVFileEntity.storage_path)
+        )
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "CV is attached to an application and cannot be deleted!")
+
+    storage_path = result.scalar_one_or_none()
+    if storage_path is None:
+        await db.rollback()
+        raise HTTPException(404, "CV not found!")
+
+    try:
+        with ai_errors("CV"):
+            try:
+                await ai_module_client.delete_cv(user.id, cv_id)
+            except AIServiceResponseError as e:
+                if e.status_code != 404:
+                    raise
+                logger.warning("CV %s not found in AI service, deleting only locally", cv_id)
+    except HTTPException:
+        await db.rollback()
+        raise
+
+    try:
+        await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("CV %s deleted from AI service but not from database", cv_id)
+        raise
+
+    try:
+        await storage.delete(storage_path)
+    except StorageError:
+        logger.exception("Could not delete CV file %s, file left in storage", storage_path)
+
+
 async def delete_all_from_ai_module(ai_module_client: AIModuleClient, user_id: UUID) -> None:
     """Usuwa wszystkie CV kandydata z modułu AI (z dopasowaniami), np. przed usunięciem konta.
 
     Raises:
         HTTPException: 503, gdy moduł AI jest niedostępny, 502 przy jego błędzie.
     """
-    with _ai_errors():
+    with ai_errors("CV"):
         await ai_module_client.delete_all_cvs(user_id)
 
 

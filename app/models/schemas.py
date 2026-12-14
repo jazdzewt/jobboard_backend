@@ -1,11 +1,13 @@
 """Schematy Pydantic żądań i odpowiedzi API."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     EmailStr,
@@ -15,7 +17,13 @@ from pydantic import (
 )
 
 from app.cities import canonical_city_name
-from app.models.domain import UserRole
+from app.models.domain import (
+    ContractType,
+    JobOfferStatus,
+    SalaryPeriod,
+    UserRole,
+    WorkMode,
+)
 from app.resources.constants import (
     CANDIDATE_NAME_MAX_LENGTH,
     CITY_MAX_LENGTH,
@@ -23,6 +31,10 @@ from app.resources.constants import (
     COMPANY_NAME_MAX_LENGTH,
     CV_ATTRIBUTE_MAX_ITEMS,
     CV_ATTRIBUTE_MAX_LENGTH,
+    OFFER_DESCRIPTION_MAX_LENGTH,
+    OFFER_MAX_DURATION_DAYS,
+    OFFER_SALARY_MAX,
+    OFFER_TITLE_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
 )
@@ -62,7 +74,16 @@ PolishCity = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=CITY_MAX_LENGTH),
     AfterValidator(canonical_city_name),
 ]
-CVAttribute = Annotated[str, StringConstraints(max_length=CV_ATTRIBUTE_MAX_LENGTH)]
+# Atrybut CV albo oferty z modułu AI (kategoria, skill, doświadczenie).
+AIAttribute = Annotated[str, StringConstraints(max_length=CV_ATTRIBUTE_MAX_LENGTH)]
+OfferTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=OFFER_TITLE_MAX_LENGTH)
+]
+OfferDescription = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=OFFER_DESCRIPTION_MAX_LENGTH),
+]
+Salary = Annotated[Decimal, Field(ge=0, le=OFFER_SALARY_MAX, decimal_places=2)]
 CompanyDescription = Annotated[
     str,
     StringConstraints(
@@ -224,9 +245,9 @@ class CVSaveRequest(BaseModel):
     """
 
     file_uuid: UUID
-    job_categories: list[CVAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
-    skills: list[CVAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
-    experience: CVAttribute
+    job_categories: list[AIAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    skills: list[AIAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    experience: AIAttribute
 
 
 class CVFileResponse(BaseModel):
@@ -239,3 +260,89 @@ class CVFileResponse(BaseModel):
     is_active: bool
     consent_at: datetime
     created_at: datetime
+
+
+class JobOfferCreateRequest(BaseModel):
+    """Dane nowej oferty pracy (``POST /api/employer/offers/process``).
+
+    Widełki wynagrodzenia są wymagane (art. 18³ca Kodeksu pracy). Miasto musi być
+    z listy miast w Polsce (``GET /api/constants/cities``) i jest wymagane, chyba że
+    praca jest zdalna. ``expires_at`` musi być w przyszłości, najwyżej
+    ``OFFER_MAX_DURATION_DAYS`` dni od teraz (sprawdzane też przy ``/save``).
+    """
+
+    title: OfferTitle
+    description: OfferDescription
+    work_mode: WorkMode
+    city: PolishCity | None = None
+    contract_type: ContractType
+    salary_min: Salary
+    salary_max: Salary
+    salary_currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = "PLN"
+    salary_period: SalaryPeriod
+    expires_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _check_consistency(self) -> "JobOfferCreateRequest":
+        if self.city is None and self.work_mode != WorkMode.REMOTE:
+            raise ValueError("city is required unless work_mode is remote")
+        if self.salary_min > self.salary_max:
+            raise ValueError("salary_min cannot be greater than salary_max")
+
+        now = datetime.now(UTC)
+        if self.expires_at <= now:
+            raise ValueError("expires_at must be in the future")
+        if self.expires_at > now + timedelta(days=OFFER_MAX_DURATION_DAYS):
+            raise ValueError(f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days ahead")
+        return self
+
+
+class JobOfferResponse(BaseModel):
+    """Oferta pracy."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    company_id: UUID
+    title: str
+    description: str
+    work_mode: WorkMode
+    city: str | None
+    contract_type: ContractType
+    salary_min: Decimal
+    salary_max: Decimal
+    salary_currency: str
+    salary_period: SalaryPeriod
+    status: JobOfferStatus
+    expires_at: datetime
+    created_at: datetime
+
+
+class OfferDraftResponse(BaseModel):
+    """Atrybuty wyciągnięte z oferty przez moduł AI, do sprawdzenia i poprawy przez pracodawcę.
+
+    ``offer_uuid`` trzeba odesłać w ``POST /api/employer/offers/save``. ``experience``
+    jest ``None``, gdy moduł AI go nie rozpoznał albo oferta nie wymaga doświadczenia.
+    """
+
+    offer_uuid: UUID
+    title: str
+    job_categories: list[str]
+    skills_required: list[str]
+    skills_optional: list[str]
+    experience: str | None
+
+
+class OfferSaveRequest(BaseModel):
+    """Zatwierdzone (ewentualnie poprawione) atrybuty szkicu oferty.
+
+    Dozwolone kategorie i poziomy doświadczenia oraz limity skilli sprawdza moduł AI
+    (zob. ``GET /constants/...`` w module AI). ``experience: null`` oznacza ofertę
+    bez wymaganego doświadczenia.
+    """
+
+    offer_uuid: UUID
+    job_categories: list[AIAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    skills_required: list[AIAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    skills_optional: list[AIAttribute] = Field(default=[], max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    experience: AIAttribute | None = None

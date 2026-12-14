@@ -65,16 +65,3 @@ async def delete_user(db: AsyncSession, user: UserEntity) -> None:
     """
     await db.execute(delete(UserEntity).where(UserEntity.id == user.id))
     await db.commit()
-
-
-async def delete_account(db: AsyncSession, user: UserEntity, password: str) -> None:
-    """Usuwa konto zalogowanego użytkownika po potwierdzeniu hasłem (tylko z bazy).
-
-    Dla kandydata trzeba użyć ``app.services.candidates.delete_candidate_account``,
-    który usuwa też jego dane z modułu AI i pliki CV.
-
-    Raises:
-        HTTPException: 403, gdy hasło się nie zgadza.
-    """
-    await ensure_password(user, password)
-    await delete_user(db, user)
