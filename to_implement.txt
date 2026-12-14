@@ -93,7 +93,7 @@ Proponowane połączenie:
 
 6. Rate limiter: dalsze kroki
 ----------------------------
-Jest: app/rate_limit.py, limit na IP z licznikami w Redisie (stałe okno,
+Jest: app/security/rate_limit.py, limit na IP z licznikami w Redisie (stałe okno,
 INCR + EXPIRE NX, IP jako HMAC), podpięty pod rejestrację
 (10 żądań / godzinę z jednego IP, wspólnie dla kandydata i pracodawcy).
 Gdy Redis nie działa: żądania przechodzą bez limitu (błąd w logach).
@@ -169,7 +169,7 @@ tokenie, ale to nic nie daje, jeśli moduł AI da się wywołać bezpośrednio.
 - Minimum: moduł AI niedostępny z zewnątrz. W docker-compose wspólna sieć
   wewnętrzna z backendem, bez wystawiania portu na hoście (albo tylko 127.0.0.1).
 - Do tego wspólny sekret: nagłówek np. "X-Internal-Api-Key" ustawiany przez
-  app/ai_module_client.py (AsyncClient(headers=...)) i sprawdzany w module AI zależnością
+  app/clients/ai_module.py (AsyncClient(headers=...)) i sprawdzany w module AI zależnością
   podpiętą pod wszystkie routery poza /health. Porównanie hmac.compare_digest.
   Klucz w .env obu modułów (AI_API_KEY), bez wartości domyślnej.
 - Ewentualnie później: mTLS albo krótko żyjący JWT podpisany przez backend
@@ -205,7 +205,7 @@ commit (zerwane połączenie z bazą, restart, deadlock), _commit_or_undo w
 app/services/offers.py cofa w module AI to, co się da: okres publikacji
 (extend, edycja active_from), kopię pól do wyszukiwarki (edycja) i zamknięcie
 (close -> set_active). Nieudane cofnięcie zostawia tylko wpis w logach
-("data is out of sync"). Kopię pól naprawia: python -m app.sync_offer_details.
+("data is out of sync"). Kopię pól naprawia ponowienie tej samej edycji.
 
 Kolejności nie warto odwracać ("najpierw AI, potem baza"): okno między krokami
 zostaje, a obecny DELETE/flush przed wywołaniem AI sprawdza właściciela i klucze

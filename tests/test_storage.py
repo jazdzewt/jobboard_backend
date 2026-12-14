@@ -1,11 +1,11 @@
-"""Testy klienta magazynu plików (``app.storage``) na atrapie klienta S3, bez SeaweedFS."""
+"""Testy klienta magazynu plików (``app.clients.storage``) na atrapie klienta S3, bez SeaweedFS."""
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from app.storage import Storage, StorageError, StorageObjectNotFoundError
+from app.clients.storage import Storage, StorageError, StorageObjectNotFoundError
 
 BUCKET = "test-bucket"
 

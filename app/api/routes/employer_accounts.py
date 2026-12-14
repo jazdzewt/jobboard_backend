@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
 from app.api.validation import ensure_no_virus, read_logo, validate_text
+from app.clients.ai_module import AIModuleClient
 from app.database import get_db
 from app.dependencies import get_ai_module_client, get_blacklist_validator, require_role
 from app.models.domain import CompanyEntity, UserEntity, UserRole
@@ -15,7 +15,11 @@ from app.models.schemas import (
     EmployerRegisterRequest,
     UserResponse,
 )
-from app.rate_limit import delete_account_rate_limit, register_rate_limit, upload_rate_limit
+from app.security.rate_limit import (
+    delete_account_rate_limit,
+    register_rate_limit,
+    upload_rate_limit,
+)
 from app.services.accounts import build_user, commit_new_account
 from app.services.companies import delete_employer_account as delete_employer
 from app.services.companies import get_own_company

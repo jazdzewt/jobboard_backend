@@ -8,7 +8,7 @@ import string
 
 from fastapi import HTTPException, UploadFile
 
-from app import antivirus
+from app.clients import antivirus
 from app.resources.constants import MAX_CV_BYTES, MAX_LOGO_BYTES
 from app.validators.base import InputValidator
 

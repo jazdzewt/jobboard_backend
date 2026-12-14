@@ -20,7 +20,8 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.clients.storage import Storage, StorageError
 from app.models.domain import CVFileEntity, UserEntity
 from app.models.schemas import (
     CVAttributesResponse,
@@ -30,7 +31,6 @@ from app.models.schemas import (
 )
 from app.resources.constants import CV_DRAFT_TTL_SECONDS, CV_FILENAME_MAX_LENGTH
 from app.services.ai_errors import ai_errors
-from app.storage import Storage, StorageError
 
 logger = logging.getLogger(__name__)
 

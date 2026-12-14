@@ -3,8 +3,9 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
 from app.api.validation import validate_text
+from app.clients.ai_module import AIModuleClient
+from app.clients.storage import Storage
 from app.database import get_db
 from app.dependencies import (
     get_ai_module_client,
@@ -20,10 +21,9 @@ from app.models.schemas import (
     DeleteAccountRequest,
     UserResponse,
 )
-from app.rate_limit import delete_account_rate_limit, register_rate_limit
+from app.security.rate_limit import delete_account_rate_limit, register_rate_limit
 from app.services.accounts import build_user, commit_new_account
 from app.services.candidates import delete_candidate_account, get_own_profile
-from app.storage import Storage
 from app.validators.base import InputValidator
 
 router = APIRouter()

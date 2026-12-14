@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import health as health_route
 from app.main import app
-from app.rate_limit import (
+from app.resources.constants import BAN_SECONDS, BAN_THRESHOLD
+from app.security.rate_limit import (
     RateLimiter,
     api_rate_limit,
     ban_key,
@@ -18,7 +19,6 @@ from app.rate_limit import (
     register_rate_limit,
     violations_key,
 )
-from app.resources.constants import BAN_SECONDS, BAN_THRESHOLD
 
 IP = "1.1.1.1"
 CANDIDATE = {

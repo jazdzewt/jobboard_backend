@@ -10,7 +10,7 @@ from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from app.ai_module_client import AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIServiceError, AIServiceResponseError
 from app.main import app
 from app.models.domain import CompanyEntity, JobOfferEntity, UserEntity, UserRole
 from app.resources.constants import (

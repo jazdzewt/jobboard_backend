@@ -123,11 +123,11 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 
 - `tests/test_health.py` testuje `/api/health`. Sprawdzenia bazy i ClamAV są
   podmienione na fałszywe, więc kontenery nie są potrzebne.
-- `tests/test_antivirus.py` testuje klienta ClamAV (`app/antivirus.py`) na atrapie
+- `tests/test_antivirus.py` testuje klienta ClamAV (`app/clients/antivirus.py`) na atrapie
   serwera clamd uruchamianej w teście. Prawdziwego ClamAV nie potrzebuje.
 - Redis jest w testach podmieniany na `fakeredis` (fixture `fake_redis` w `tests/conftest.py`),
   osobny i pusty dla każdego testu.
-- `tests/test_storage.py` testuje klienta SeaweedFS (`app/storage.py`) na atrapie klienta S3,
+- `tests/test_storage.py` testuje klienta SeaweedFS (`app/clients/storage.py`) na atrapie klienta S3,
   a pozostałe testy dostają atrapę magazynu (fixture `fake_storage`).
 - Żaden test nie łączy się z bazą, prawdziwym ClamAV, Redisem ani SeaweedFS. Zielone testy nie sprawdzają
   więc połączenia z kontenerami. To sprawdzisz przez `/api/health` przy działającym API.

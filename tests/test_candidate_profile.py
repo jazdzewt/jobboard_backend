@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.cities import canonical_city_name, list_cities, search_cities
 from app.main import app
 from app.models.domain import CandidateProfileEntity, UserEntity, UserRole
 from app.resources.constants import CITY_SEARCH_MAX_LENGTH, CITY_SEARCH_MAX_LIMIT
+from app.services.cities import canonical_city_name, list_cities, search_cities
 from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
 client = TestClient(app)

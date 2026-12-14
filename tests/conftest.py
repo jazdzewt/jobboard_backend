@@ -18,7 +18,7 @@ from app.dependencies import (
 )
 from app.main import app
 from app.models.domain import CompanyEntity, JobOfferEntity, UserEntity, UserRole
-from app.tokens import create_access_token
+from app.security.tokens import create_access_token
 from app.validators.blacklist_validator import BlacklistValidator
 
 # Słowo z testowej blacklisty (fixture ``blacklist``).

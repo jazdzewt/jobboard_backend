@@ -7,11 +7,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
+from app.clients.ai_module import AIModuleClient
+from app.clients.storage import Storage
 from app.database import get_db
 from app.models.domain import UserEntity, UserRole
-from app.storage import Storage
-from app.tokens import decode_access_token
+from app.security.tokens import decode_access_token
 from app.validators.base import InputValidator
 
 # Odczytuje token z nagłówka ``Authorization: Bearer <token>``. ``auto_error=False``:

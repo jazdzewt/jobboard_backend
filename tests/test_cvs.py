@@ -10,13 +10,13 @@ from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from app import antivirus
-from app.ai_module_client import AIServiceError, AIServiceResponseError
+from app.clients import antivirus
+from app.clients.ai_module import AIServiceError, AIServiceResponseError
+from app.clients.storage import StorageError
 from app.main import app
 from app.models.domain import CVFileEntity, UserEntity, UserRole
 from app.resources.constants import AI_MODULE_RATE_LIMIT, CV_DRAFT_TTL_SECONDS, MAX_CV_BYTES
 from app.services.cvs import clean_filename
-from app.storage import StorageError
 from tests.conftest import bearer, make_user
 
 client = TestClient(app)

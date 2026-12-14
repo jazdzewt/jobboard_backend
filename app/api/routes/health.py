@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, Response
 from redis.asyncio import Redis
 from sqlalchemy import text
 
-from app import antivirus
+from app.clients import antivirus
+from app.clients.storage import Storage
 from app.database import engine
 from app.dependencies import get_redis, get_storage
-from app.storage import Storage
 
 router = APIRouter()
 

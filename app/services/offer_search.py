@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
+from app.clients.ai_module import AIModuleClient
 from app.models.domain import CompanyEntity, JobOfferEntity, JobOfferStatus
 from app.models.schemas import (
     JobOfferResponse,

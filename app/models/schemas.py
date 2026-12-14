@@ -16,7 +16,6 @@ from pydantic import (
     model_validator,
 )
 
-from app.cities import canonical_city_name
 from app.models.domain import (
     ContractType,
     JobOfferStatus,
@@ -42,6 +41,7 @@ from app.resources.constants import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
 )
+from app.services.cities import canonical_city_name
 
 _NIP_WEIGHTS = (6, 5, 7, 2, 3, 4, 5, 6, 7)
 
@@ -72,7 +72,7 @@ Nip = Annotated[str, AfterValidator(_validate_nip)]
 CompanyName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=COMPANY_NAME_MAX_LENGTH)
 ]
-# Miasto z listy miast w Polsce (``app.cities``), zapisywane w oficjalnej pisowni.
+# Miasto z listy miast w Polsce (``app.services.cities``), zapisywane w oficjalnej pisowni.
 PolishCity = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=CITY_MAX_LENGTH),

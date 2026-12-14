@@ -23,7 +23,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIModuleClient, AIServiceError, AIServiceResponseError
 from app.models.domain import CompanyEntity, JobOfferEntity, JobOfferStatus, WorkMode
 from app.models.schemas import (
     JobOfferCreateRequest,

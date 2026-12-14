@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
+from app.clients.ai_module import AIModuleClient
 from app.database import get_db
 from app.dependencies import get_ai_module_client
 from app.models.schemas import OfferPublicResponse, OfferSearchParams, OfferSearchResponse

@@ -46,7 +46,7 @@ OFFER_SEARCH_MAX_LIMIT = 50
 # Najdalsze przesunięcie wyników; tyle samo co SEARCH_MAX_OFFSET w module AI.
 OFFER_SEARCH_MAX_OFFSET = 10_000
 
-# --- Miasta (zob. app.cities) ---
+# --- Miasta (zob. app.services.cities) ---
 
 # Preferowane miasto kandydata; tyle samo co kolumna ``candidate_profiles.preferred_city``.
 CITY_MAX_LENGTH = 100
@@ -83,7 +83,7 @@ CV_ATTRIBUTE_MAX_LENGTH = 100
 # Ważność tokenu dostępu (JWT). Zmiana dotyczy tylko nowo wydanych tokenów.
 ACCESS_TOKEN_MINUTES = 60
 
-# --- Limity żądań z jednego IP (zob. app.rate_limit) ---
+# --- Limity żądań z jednego IP (zob. app.security.rate_limit) ---
 
 # Ogólny limit na całe API (bez /api/health), wspólny dla wszystkich endpointów.
 # Hojny, bo jeden adres IP często współdzieli wiele osób (uczelnia, biuro).
@@ -113,7 +113,7 @@ UPLOAD_RATE_WINDOW_SECONDS = 60 * 60
 AI_MODULE_RATE_LIMIT = 60
 AI_MODULE_RATE_WINDOW_SECONDS = 60 * 60
 
-# --- Bany IP (zob. app.rate_limit) ---
+# --- Bany IP (zob. app.security.rate_limit) ---
 
 # Tyle odrzuceń przez limitery (łącznie ze wszystkich) daje bana...
 BAN_THRESHOLD = 3

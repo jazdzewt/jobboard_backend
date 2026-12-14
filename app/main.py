@@ -4,23 +4,21 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from redis.asyncio import Redis
 
-from app.ai_module_client import connect_ai_module_client
 from app.api.routes import (
-    admin,
     auth,
     constants,
     employer_accounts,
     employer_offers,
     health,
     user_accounts,
-    user_applications,
     user_cvs,
     user_offers,
 )
+from app.clients.ai_module import connect_ai_module_client
+from app.clients.storage import StorageError, open_storage
 from app.config import settings
 from app.database import engine, init_db
-from app.rate_limit import api_rate_limit, check_ip_ban
-from app.storage import StorageError, open_storage
+from app.security.rate_limit import api_rate_limit, check_ip_ban
 from app.validators.blacklist_validator import BlacklistValidator
 
 logger = logging.getLogger(__name__)
@@ -67,14 +65,14 @@ app = FastAPI(
     title="JobBoard backend API",
     lifespan=lifespan,
     debug=settings.debug,
-    # Zbanowane adresy IP (zob. app.rate_limit) są odrzucane na wszystkich endpointach.
+    # Zbanowane adresy IP (zob. app.security.rate_limit) są odrzucane na wszystkich endpointach.
     dependencies=[Depends(check_ip_ban)],
 )
 
 # Health bez ogólnego limitu: odpytuje go monitoring, często z jednego adresu.
 app.include_router(health.router, prefix="/api/health", tags=["Health"])
 
-# Ogólny limit żądań z jednego IP (zob. app.rate_limit) dla wszystkich pozostałych routerów.
+# Ogólny limit żądań z jednego IP (zob. app.security.rate_limit) dla wszystkich pozostałych routerów.
 # Nowy router też trzeba dodać z ``dependencies=_rate_limited``.
 _rate_limited = [Depends(api_rate_limit)]
 
@@ -97,14 +95,7 @@ app.include_router(
     tags=["Employer offers"],
     dependencies=_rate_limited,
 )
-app.include_router(
-    user_applications.router,
-    prefix="/api/applications",
-    tags=["Applications"],
-    dependencies=_rate_limited,
-)
 app.include_router(user_cvs.router, prefix="/api/cvs", tags=["CVs"], dependencies=_rate_limited)
 app.include_router(
     constants.router, prefix="/api/constants", tags=["Constants"], dependencies=_rate_limited
 )
-app.include_router(admin.router, prefix="/api/admin", tags=["Admin"], dependencies=_rate_limited)

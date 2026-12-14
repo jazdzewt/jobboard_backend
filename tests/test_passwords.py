@@ -3,7 +3,7 @@
 import pytest
 from pwdlib.exceptions import UnknownHashError
 
-from app.passwords import hash_password, verify_and_update_password, verify_password
+from app.security.passwords import hash_password, verify_and_update_password, verify_password
 
 PASSWORD = "tajnehaslo123"
 

@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException
 
-from app.ai_module_client import AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIServiceError, AIServiceResponseError
 
 logger = logging.getLogger(__name__)
 

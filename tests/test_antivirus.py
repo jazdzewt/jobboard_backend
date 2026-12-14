@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 from fastapi import UploadFile
 
-from app import antivirus
+from app.clients import antivirus
 from app.config import settings
 
 # Fragment, którego obecność atrapa traktuje jako "wirusa"

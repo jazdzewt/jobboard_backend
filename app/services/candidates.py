@@ -4,11 +4,11 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
+from app.clients.ai_module import AIModuleClient
+from app.clients.storage import Storage
 from app.models.domain import CandidateProfileEntity, UserEntity
 from app.services import cvs as cv_service
 from app.services.accounts import delete_user, ensure_password
-from app.storage import Storage
 
 
 async def get_own_profile(db: AsyncSession, user: UserEntity) -> CandidateProfileEntity:

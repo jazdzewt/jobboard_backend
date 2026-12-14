@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
-from app.ai_module_client import AIModuleClient
+from app.clients.ai_module import AIModuleClient
 from app.models.domain import CompanyEntity, UserEntity
 from app.services import offers as offer_service
 from app.services.accounts import delete_user, ensure_password

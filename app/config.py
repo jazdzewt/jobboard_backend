@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     clamav_port: int = 3310
     clamav_timeout: float = 30
 
-    # Magazyn plików SeaweedFS przez API zgodne z S3 (zob. app.storage).
+    # Magazyn plików SeaweedFS przez API zgodne z S3 (zob. app.clients.storage).
     s3_endpoint_url: str = "http://localhost:8333"
     s3_region: str = "us-east-1"
     s3_bucket: str = "jobboard-files"
@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     s3_access_key: SecretStr
     s3_secret_key: SecretStr
 
-    # Moduł AI (repozytorium jobboard, zob. app.ai_module_client). Też domyślnie startuje
+    # Moduł AI (repozytorium jobboard, zob. app.clients.ai_module). Też domyślnie startuje
     # na porcie 8000, więc jeden z nich trzeba uruchomić na innym porcie.
     ai_base_url: str = "http://localhost:8001"
     # Odczyt jest długi, bo przetwarzanie CV czeka na LLM.

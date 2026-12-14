@@ -5,9 +5,9 @@ from uuid import uuid4
 import jwt
 import pytest
 
-from app import tokens
 from app.config import settings
-from app.tokens import create_access_token, decode_access_token
+from app.security import tokens
+from app.security.tokens import create_access_token, decode_access_token
 
 
 def test_access_token_round_trip() -> None:

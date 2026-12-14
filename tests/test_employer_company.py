@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app import antivirus
+from app.clients import antivirus
 from app.main import app
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.resources.constants import (

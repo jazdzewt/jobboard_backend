@@ -8,9 +8,9 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.domain import UserEntity
 from app.models.schemas import LoginRequest, TokenResponse, UserResponse
-from app.passwords import verify_and_update_password
-from app.rate_limit import login_rate_limit
-from app.tokens import create_access_token
+from app.security.passwords import verify_and_update_password
+from app.security.rate_limit import login_rate_limit
+from app.security.tokens import create_access_token
 
 router = APIRouter()
 

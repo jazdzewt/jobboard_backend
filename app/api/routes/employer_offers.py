@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
 from app.api.validation import validate_text
+from app.clients.ai_module import AIModuleClient
 from app.database import get_db
 from app.dependencies import (
     get_ai_module_client,
@@ -25,7 +25,7 @@ from app.models.schemas import (
     OfferExtendRequest,
     OfferSaveRequest,
 )
-from app.rate_limit import ai_module_rate_limit
+from app.security.rate_limit import ai_module_rate_limit
 from app.services import offers as offer_service
 from app.services.companies import get_own_company
 from app.validators.base import InputValidator

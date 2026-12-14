@@ -7,10 +7,10 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai_module_client import AIServiceError
+from app.clients.ai_module import AIServiceError
 from app.main import app
 from app.models.domain import UserRole
-from app.passwords import hash_password
+from app.security.passwords import hash_password
 from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
 client = TestClient(app)

@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIModuleClient, AIServiceError, AIServiceResponseError
 
 
 def _client(handler) -> AIModuleClient:

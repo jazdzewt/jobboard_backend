@@ -7,12 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from app.ai_module_client import AIServiceError
+from app.clients.ai_module import AIServiceError
+from app.clients.storage import StorageError
 from app.main import app
 from app.models.domain import UserEntity, UserRole
-from app.passwords import hash_password
 from app.resources.constants import DELETE_ACCOUNT_RATE_LIMIT
-from app.storage import StorageError
+from app.security.passwords import hash_password
 from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
 client = TestClient(app)

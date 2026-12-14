@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai_module_client import AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIServiceError, AIServiceResponseError
 from app.main import app
 from app.models.domain import JobOfferEntity, UserEntity, UserRole
 from tests.conftest import bearer, make_user

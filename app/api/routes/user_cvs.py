@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_module_client import AIModuleClient
 from app.api.validation import ensure_no_virus, read_cv_pdf
+from app.clients.ai_module import AIModuleClient
+from app.clients.storage import Storage
 from app.database import get_db
 from app.dependencies import get_ai_module_client, get_redis, get_storage, require_role
 from app.models.domain import UserEntity, UserRole
@@ -18,9 +19,8 @@ from app.models.schemas import (
     CVFileResponse,
     CVSaveRequest,
 )
-from app.rate_limit import ai_module_rate_limit
+from app.security.rate_limit import ai_module_rate_limit
 from app.services import cvs as cv_service
-from app.storage import Storage
 
 router = APIRouter()
 
