@@ -196,6 +196,63 @@ wiersza w bazie. Tak samo, gdy /save się nie uda albo Redis się zrestartuje.
   bez wiersza w cv_files - to samo zadanie mogłoby porównywać obie strony.
 
 
+11. Spójność backendu i modułu AI (podwójny zapis)
+--------------------------------------------------
+Jest: operacje na ofertach i CV zmieniają bazę backendu i moduł AI w kolejności
+"zmiana w bazie (bez commita) -> moduł AI -> commit". Gdy moduł AI odrzuci zmianę
+albo nie działa, baza jest wycofywana. Gdy moduł AI przyjmie zmianę, a nie uda się
+commit (zerwane połączenie z bazą, restart, deadlock), _commit_or_undo w
+app/services/offers.py cofa w module AI to, co się da: okres publikacji
+(extend, edycja active_from), kopię pól do wyszukiwarki (edycja) i zamknięcie
+(close -> set_active). Nieudane cofnięcie zostawia tylko wpis w logach
+("data is out of sync"). Kopię pól naprawia: python -m app.sync_offer_details.
+
+Kolejności nie warto odwracać ("najpierw AI, potem baza"): okno między krokami
+zostaje, a obecny DELETE/flush przed wywołaniem AI sprawdza właściciela i klucze
+obce (np. CV dołączone do aplikacji -> 409) zanim cokolwiek zmieni się w AI.
+
+Przypadki bez cofnięcia (commit pada po udanej zmianie w AI):
+- Usunięcie oferty / CV: w AI już nie ma, w backendzie zostaje. Oferta znika
+  z wyszukiwarki, podgląd i edycja dają 409, plik CV zostaje w magazynie.
+  Ponowienie usunięcia naprawia (AI zwraca 404 = nie ma czego usuwać).
+- Edycja treści i atrybutów (tytuł, opis, skille, kategorie, doświadczenie):
+  zmiana zostaje w AI (dopasowania już przeliczone), backend ma stary tytuł/opis.
+  Ponowienie tej samej edycji naprawia. Możliwa poprawka: przed edycją pobrać
+  atrybuty (GET /offers/attributes, GET /cvs/attributes) i przy porażce odesłać je.
+- Wyścig z workerem po /save (oferta i CV): AI tylko kolejkuje zapis, więc
+  kompensacja (usunięcie z AI) może trafić na 404, a worker utworzy rekord chwilę
+  później. Zostaje sierota w AI: zawyżony total w wyszukiwarce, dopasowania dla
+  nieistniejącej oferty, a ponowny /save z tego samego szkicu dostaje 409
+  "already exists" (trzeba dodać od nowa przez /process). Najgroźniejszy przypadek.
+
+Rozwiązania:
+- Zadanie uzgadniające (prostsze): okresowo porównuje id ofert i CV w obu
+  miejscach (AI ma GET /offers/{company_uuid} i GET /cvs/{user_uuid}) i usuwa
+  z AI sieroty; może też wysyłać okres publikacji i stan zamknięcia z backendu.
+- Miękkie usuwanie: backend ustawia deleted_at i commituje (zawsze się udaje,
+  od tej chwili rekord jest usunięty dla wszystkich), potem usuwa z AI, na końcu
+  wiersz na stałe; niedokończone kroki ponawia proces w tle.
+- Transactional outbox (docelowo):
+  - Tabela np. ai_outbox (id BIGSERIAL, offer_id/cv_id, action, payload JSONB,
+    created_at, sent_at NULL = niewysłane, attempts, last_error).
+  - Zmiana w bazie i wiadomość "wyślij do AI" w jednej transakcji, więc do AI
+    nic nie trafia przed commitem: znika wyścig po /save i potrzeba cofania,
+    a edycja działa także, gdy AI leży (AI dogania z opóźnieniem).
+  - Proces w tle (pętla w lifespan albo worker arq; Redis już jest) wysyła
+    wiadomości po kolei dla danej oferty (kolejność ma znaczenie: extend vs close)
+    i ponawia błędy; monitoring wiadomości z wieloma nieudanymi próbami.
+  - Dostarczenie "co najmniej raz", więc AI musi znosić powtórzenia: /details
+    i /period już tak (pełna podmiana), usuwanie też (404 = sukces); 409
+    "already exists" przy /save trzeba traktować jako sukces.
+  - Tylko dla kroków, których AI nie odrzuca merytorycznie: kopia pól, okres
+    publikacji, zamykanie, usuwanie. Moderacja i walidacja treści (/process,
+    /save z atrybutami, edycja treści/atrybutów) muszą zostać synchroniczne,
+    bo użytkownik ma od razu dostać 422; ewentualnie rozdzielić w AI walidację
+    (synchronicznie) od zapisu (przez outbox) - większa przebudowa modułu AI.
+- Przy okazji: moduł AI nie sprawdza, kto go wywołuje (pkt 9), w tym nowe
+  PUT /offers/details i /offers/period.
+
+
 Źródła
 ------
 - API Wykazu podatników VAT: https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat.

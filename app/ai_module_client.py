@@ -200,12 +200,17 @@ class AIModuleClient:
         experience: str | None,
         active_from: datetime,
         expires_at: datetime,
+        details: dict[str, Any],
     ) -> dict[str, Any]:
         """Zatwierdza atrybuty szkicu oferty przez ``POST /offers/save``.
 
         Sukces oznacza przyjęcie do kolejki: oferta pojawia się w module AI chwilę
         później jako aktywna i wtedy liczone są dopasowania. Kandydaci widzą ją tam
         (dopasowania, wyszukiwarka) tylko od ``active_from`` do ``expires_at``.
+
+        Args:
+            details: Kopia pól oferty do filtrowania w wyszukiwarce
+                (zob. ``app.services.offers.offer_details``).
 
         Raises:
             AIServiceError: Gdy moduł AI jest niedostępny.
@@ -224,8 +229,53 @@ class AIModuleClient:
                 "experience": experience,
                 "active_from": active_from.isoformat(),
                 "expires_at": expires_at.isoformat(),
+                "details": details,
             },
         )
+
+    async def set_offer_details(
+        self, company_uuid: UUID, offer_uuid: UUID, details: dict[str, Any]
+    ) -> None:
+        """Podmienia kopię pól oferty w module AI (``PUT /offers/details/{offer_uuid}``).
+
+        Wysyłany jest zawsze komplet pól, więc powtórzenie niczego nie psuje.
+        Dopasowania nie są liczone od nowa (pola służą tylko do filtrowania).
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404) albo odrzucił pola (422).
+        """
+        await self._request(
+            "PUT",
+            f"/offers/details/{offer_uuid}",
+            json={"company_uuid": str(company_uuid), "details": details},
+        )
+
+    async def search_offers(
+        self, filters: dict[str, Any], *, limit: int, offset: int
+    ) -> dict[str, Any]:
+        """Wyszukuje widoczne oferty przez ``GET /search/offers``.
+
+        Zwraca ``{"total": ..., "items": [...]}``: liczbę wszystkich pasujących ofert
+        i stronę od ``offset``. Tylko oferty aktywne i w okresie publikacji, posortowane
+        po trafności przy wyszukiwaniu po skillach, a bez nich od najnowszych. Pozycje
+        mają ``offer_uuid``, ``company_uuid``, ``title``, ``job_categories``,
+        ``skills_required`` i ``experience``.
+
+        Args:
+            filters: Filtry wyszukiwarki (``skills``, ``categories``, ``experience``,
+                ``work_mode``, ``city``, ``contract_type``, ``salary_*``). Listy są
+                wysyłane jako powtórzony parametr, a ``None`` i puste listy pomijane.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy odrzucił filtry (422, np. nieznana kategoria).
+        """
+        params: list[tuple[str, str]] = [("limit", str(limit)), ("offset", str(offset))]
+        for name, value in filters.items():
+            values = value if isinstance(value, list) else [value]
+            params += [(name, str(item)) for item in values if item is not None]
+        return await self._request("GET", "/search/offers", params=params)
 
     async def get_offer_attributes(self, company_uuid: UUID, offer_uuid: UUID) -> dict[str, Any]:
         """Zwraca atrybuty zapisanej oferty (``GET /offers/attributes/{company_uuid}/{offer_uuid}``).
@@ -257,6 +307,20 @@ class AIModuleClient:
             "PATCH",
             "/offers/attributes",
             json={"company_uuid": str(company_uuid), "offer_uuid": str(offer_uuid)} | changes,
+        )
+
+    async def set_offer_active(self, company_uuid: UUID, offer_uuid: UUID) -> None:
+        """Aktywuje ofertę w module AI (``PUT /offers/set_active/{offer_uuid}``).
+
+        Używane do cofnięcia zamknięcia, gdy nie udał się zapis w backendzie. Moduł AI
+        zleca wtedy policzenie brakujących dopasowań.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404).
+        """
+        await self._request(
+            "PUT", f"/offers/set_active/{offer_uuid}", data={"company_uuid": str(company_uuid)}
         )
 
     async def set_offer_inactive(self, company_uuid: UUID, offer_uuid: UUID) -> None:

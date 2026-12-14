@@ -10,7 +10,9 @@
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -108,6 +110,24 @@ async def _load_draft(redis: Redis, company: CompanyEntity, offer_uuid: UUID) ->
     return draft
 
 
+def offer_details(offer: JobOfferEntity) -> dict[str, Any]:
+    """Kopia pól oferty dla wyszukiwarki modułu AI (``details`` w ``/offers/save``
+    i ``PUT /offers/details``), w postaci gotowej do JSON.
+
+    Kwoty mają zawsze dwa miejsca po przecinku, żeby ``1000`` i ``1000.00`` dawały
+    ten sam napis (porównanie przed i po edycji).
+    """
+    return {
+        "work_mode": str(offer.work_mode),
+        "city": offer.city,
+        "contract_type": str(offer.contract_type),
+        "salary_min": f"{offer.salary_min:.2f}",
+        "salary_max": f"{offer.salary_max:.2f}",
+        "salary_period": str(offer.salary_period),
+        "salary_currency": offer.salary_currency,
+    }
+
+
 async def save_offer(
     db: AsyncSession,
     company: CompanyEntity,
@@ -165,6 +185,7 @@ async def save_offer(
                 body.experience,
                 offer.active_from,
                 offer.expires_at,
+                offer_details(offer),
             )
     except HTTPException:
         await db.rollback()
@@ -311,9 +332,11 @@ async def update_offer(
     Spójność (``salary_min <= salary_max``, miasto dla pracy niezdalnej) jest
     sprawdzana na ofercie po zmianie. ``active_from`` można przesunąć tylko przed
     startem publikacji. Kolejność jak przy zamykaniu: zmiany w bazie (bez commita),
-    moduł AI (najpierw okres publikacji, potem treść i atrybuty), commit. Gdy moduł AI
-    odrzuci zmiany albo nie działa, nic się nie zmienia; gdy zmienił już okres, a nie
-    przyjął atrybutów, okres jest w nim przywracany. Moduł AI liczy dopasowania od nowa.
+    moduł AI, commit. W module AI najpierw zmiany, które da się cofnąć (okres
+    publikacji, kopia pól do wyszukiwarki, tylko gdy się zmieniły), a na końcu treść
+    i atrybuty. Gdy moduł AI odrzuci zmiany, nie działa albo nie uda się commit,
+    baza jest wycofywana, a wcześniejsze kroki w module AI cofane. Przy zmianie treści
+    albo atrybutów moduł AI liczy dopasowania od nowa.
 
     Raises:
         HTTPException: 404, gdy firma nie ma takiej oferty, 409, gdy moduł AI jeszcze
@@ -324,6 +347,7 @@ async def update_offer(
     offer = await _get_offer(db, company, offer_id)
     changes = body.model_dump(exclude_unset=True)
     old_active_from = offer.active_from
+    old_details = offer_details(offer)
 
     if "active_from" in changes:
         now = datetime.now(UTC)
@@ -347,14 +371,35 @@ async def update_offer(
         raise HTTPException(422, "city is required unless work_mode is remote!")
 
     ai_changes = {field: value for field, value in changes.items() if field in _AI_FIELDS}
-    period_changed = False
+    new_details = offer_details(offer)
+    # Zmiany w module AI, które da się cofnąć, w kolejności wykonania.
+    undo: list[tuple[str, Callable[[], Awaitable[None]]]] = []
     try:
         with ai_errors("Offer", missing_is_pending=True):
             if "active_from" in changes:
                 await ai_module_client.set_offer_period(
                     company.id, offer.id, active_from=changes["active_from"]
                 )
-                period_changed = True
+                undo.append(
+                    (
+                        "active_from",
+                        lambda: ai_module_client.set_offer_period(
+                            company.id, offer_id, active_from=old_active_from
+                        ),
+                    )
+                )
+            if new_details != old_details:
+                await ai_module_client.set_offer_details(company.id, offer.id, new_details)
+                undo.append(
+                    (
+                        "details",
+                        lambda: ai_module_client.set_offer_details(
+                            company.id, offer_id, old_details
+                        ),
+                    )
+                )
+            # Atrybutów nie da się cofnąć, więc idą na końcu: gdy się nie uda,
+            # wcześniejsze kroki są cofane, a gdy się uda, zostaje tylko commit.
             if ai_changes:
                 attributes = await ai_module_client.update_offer_attributes(
                     company.id, offer.id, ai_changes
@@ -363,26 +408,44 @@ async def update_offer(
                 attributes = await ai_module_client.get_offer_attributes(company.id, offer.id)
     except HTTPException:
         await db.rollback()
-        if period_changed:
-            await _restore_ai_period(ai_module_client, company.id, offer_id, old_active_from)
+        await _undo_in_ai(offer_id, undo)
         raise
 
-    await db.commit()
+    await _commit_or_undo(db, offer_id, undo)
     await db.refresh(offer)
     return _details_response(offer, attributes)
 
 
-async def _restore_ai_period(
-    ai_module_client: AIModuleClient, company_id: UUID, offer_id: UUID, active_from: datetime
+async def _commit_or_undo(
+    db: AsyncSession, offer_id: UUID, undo: list[tuple[str, Callable[[], Awaitable[None]]]]
 ) -> None:
-    """Przywraca w module AI poprzednie ``active_from`` po nieudanej edycji; błąd jest logowany."""
+    """Zatwierdza transakcję; gdy commit się nie uda, wycofuje ją i cofa zmiany w module AI.
+
+    Raises:
+        SQLAlchemyError: błąd commita, po wycofaniu i próbie cofnięcia zmian w module AI.
+    """
     try:
-        await ai_module_client.set_offer_period(company_id, offer_id, active_from=active_from)
-    except AIServiceError:
-        logger.exception(
-            "Could not restore active_from of offer %s in AI service, data is out of sync",
-            offer_id,
-        )
+        await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("Offer %s changed in AI service but not in database", offer_id)
+        await _undo_in_ai(offer_id, undo)
+        raise
+
+
+async def _undo_in_ai(
+    offer_id: UUID, undo: list[tuple[str, Callable[[], Awaitable[None]]]]
+) -> None:
+    """Cofa w module AI zmiany z nieudanej edycji (od ostatniej); błędy są tylko logowane."""
+    for name, action in reversed(undo):
+        try:
+            await action()
+        except AIServiceError:
+            logger.exception(
+                "Could not restore %s of offer %s in AI service, data is out of sync",
+                name,
+                offer_id,
+            )
 
 
 async def extend_offer(
@@ -404,7 +467,9 @@ async def extend_offer(
       oferta już wystartowała (422).
 
     Kolejność jak przy zamykaniu: zmiana w bazie (bez commita), moduł AI, commit.
-    Brak oferty w module AI (404) nie jest błędem.
+    Gdy moduł AI nie przyjmie zmiany, baza jest wycofywana; gdy przyjmie, a nie uda się
+    commit, w module AI przywracane jest poprzednie ``expires_at``. Brak oferty
+    w module AI (404) nie jest błędem.
 
     Raises:
         HTTPException: 404, gdy firma nie ma takiej oferty, 409 albo 422 jak wyżej,
@@ -428,13 +493,23 @@ async def extend_offer(
             f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days after active_from!",
         )
 
+    old_expires_at = offer.expires_at
     offer.expires_at = body.expires_at
 
+    undo: list[tuple[str, Callable[[], Awaitable[None]]]] = []
     try:
         with ai_errors("Offer"):
             try:
                 await ai_module_client.set_offer_period(
                     company.id, offer_id, expires_at=body.expires_at
+                )
+                undo.append(
+                    (
+                        "expires_at",
+                        lambda: ai_module_client.set_offer_period(
+                            company.id, offer_id, expires_at=old_expires_at
+                        ),
+                    )
                 )
             except AIServiceResponseError as e:
                 if e.status_code != 404:
@@ -444,7 +519,7 @@ async def extend_offer(
         await db.rollback()
         raise
 
-    await db.commit()
+    await _commit_or_undo(db, offer_id, undo)
     await db.refresh(offer)
     return offer
 
@@ -458,8 +533,9 @@ async def close_offer(
     """Zamyka ofertę firmy przed ``expires_at`` (status ``closed``) i dezaktywuje ją w module AI.
 
     Kolejność jak przy usuwaniu: zmiana w bazie (bez commita), moduł AI, commit.
-    Gdy moduł AI nie działa, oferta zostaje otwarta. Brak oferty w module AI (404)
-    nie jest błędem. Zamknięcie już zamkniętej oferty niczego nie zmienia.
+    Gdy moduł AI nie działa, oferta zostaje otwarta; gdy ją dezaktywował, a nie uda się
+    commit, jest w nim aktywowana z powrotem. Brak oferty w module AI (404) nie jest
+    błędem. Zamknięcie już zamkniętej oferty niczego nie zmienia.
 
     Raises:
         HTTPException: 404, gdy firma nie ma takiej oferty, 502/503, gdy moduł AI
@@ -471,10 +547,17 @@ async def close_offer(
 
     offer.status = JobOfferStatus.CLOSED
 
+    undo: list[tuple[str, Callable[[], Awaitable[None]]]] = []
     try:
         with ai_errors("Offer"):
             try:
                 await ai_module_client.set_offer_inactive(company.id, offer_id)
+                undo.append(
+                    (
+                        "active_status",
+                        lambda: ai_module_client.set_offer_active(company.id, offer_id),
+                    )
+                )
             except AIServiceResponseError as e:
                 if e.status_code != 404:
                     raise
@@ -483,7 +566,7 @@ async def close_offer(
         await db.rollback()
         raise
 
-    await db.commit()
+    await _commit_or_undo(db, offer_id, undo)
     await db.refresh(offer)
     return offer
 

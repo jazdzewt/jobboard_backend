@@ -155,8 +155,18 @@ async def test_save_offer_sends_json() -> None:
     active_from = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
     expires_at = datetime(2027, 1, 20, 9, 0, tzinfo=UTC)
 
+    details = {"work_mode": "remote", "city": None, "salary_min": "1000.00"}
+
     await _client(handler).save_offer(
-        company_uuid, offer_uuid, ["Backend"], ["Python"], ["Docker"], None, active_from, expires_at
+        company_uuid,
+        offer_uuid,
+        ["Backend"],
+        ["Python"],
+        ["Docker"],
+        None,
+        active_from,
+        expires_at,
+        details,
     )
 
     assert seen[0].url.path == "/offers/save"
@@ -169,7 +179,41 @@ async def test_save_offer_sends_json() -> None:
         "experience": None,
         "active_from": "2026-12-20T09:00:00+00:00",
         "expires_at": "2027-01-20T09:00:00+00:00",
+        "details": details,
     }
+
+
+@pytest.mark.asyncio
+async def test_set_offer_details_sends_full_copy() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="ok")
+
+    await _client(handler).set_offer_details(company_uuid, offer_uuid, {"city": "Kraków"})
+
+    assert (seen[0].method, seen[0].url.path) == ("PUT", f"/offers/details/{offer_uuid}")
+    assert httpx.Response(200, content=seen[0].read()).json() == {
+        "company_uuid": str(company_uuid),
+        "details": {"city": "Kraków"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_set_offer_active_sends_company_in_form() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="active")
+
+    await _client(handler).set_offer_active(company_uuid, offer_uuid)
+
+    assert (seen[0].method, seen[0].url.path) == ("PUT", f"/offers/set_active/{offer_uuid}")
+    assert str(company_uuid).encode() in seen[0].read()
 
 
 @pytest.mark.asyncio
@@ -306,3 +350,37 @@ async def test_attribute_updates_send_ids_and_only_changes() -> None:
         "offer_uuid": str(record),
         "experience": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_search_offers_sends_filters_and_paging() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"total": 1, "items": [{"offer_uuid": str(uuid4())}]})
+
+    result = await _client(handler).search_offers(
+        {
+            "skills": ["python", "sql"],
+            "city": "Kraków",
+            "experience": None,
+            "work_mode": [],
+            "salary_min": "12000",
+        },
+        limit=20,
+        offset=40,
+    )
+
+    assert result["total"] == 1
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/search/offers"
+    # Listy jako powtórzony parametr, a None i puste listy pominięte.
+    assert seen[0].url.params.multi_items() == [
+        ("limit", "20"),
+        ("offset", "40"),
+        ("skills", "python"),
+        ("skills", "sql"),
+        ("city", "Kraków"),
+        ("salary_min", "12000"),
+    ]

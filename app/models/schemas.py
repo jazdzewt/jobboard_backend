@@ -35,6 +35,9 @@ from app.resources.constants import (
     OFFER_MAX_DURATION_DAYS,
     OFFER_MAX_START_DELAY_DAYS,
     OFFER_SALARY_MAX,
+    OFFER_SEARCH_DEFAULT_LIMIT,
+    OFFER_SEARCH_MAX_LIMIT,
+    OFFER_SEARCH_MAX_OFFSET,
     OFFER_TITLE_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
@@ -503,3 +506,69 @@ class JobOfferDetailsResponse(JobOfferResponse):
     skills_required: list[str]
     skills_optional: list[str]
     experience: str | None
+
+
+class OfferSearchParams(BaseModel):
+    """Filtry wyszukiwania ofert (``GET /api/offers/search``); wszystkie są opcjonalne.
+
+    Wszystkie filtry stosuje wyszukiwarka modułu AI: skille rozmyto, dozwolone kategorie
+    i poziomy zob. ``GET /constants/...`` w module AI, a tryb pracy, miasto, umowę
+    i wynagrodzenie na kopii pól ofert z backendu. ``salary_min`` zwraca oferty, których górna
+    granica widełek jest co najmniej taka, i wymaga ``salary_period`` (stawek godzinowych
+    i miesięcznych nie da się porównać). ``city`` nie obejmuje ofert zdalnych bez miasta.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    skills: list[AIAttribute] = Field(default=[], max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    categories: list[AIAttribute] = Field(default=[], max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    experience: AIAttribute | None = None
+    work_mode: list[WorkMode] = []
+    city: PolishCity | None = None
+    contract_type: list[ContractType] = []
+    salary_min: Salary | None = None
+    salary_period: SalaryPeriod | None = None
+    salary_currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] | None = None
+    limit: int = Field(default=OFFER_SEARCH_DEFAULT_LIMIT, ge=1, le=OFFER_SEARCH_MAX_LIMIT)
+    offset: int = Field(default=0, ge=0, le=OFFER_SEARCH_MAX_OFFSET)
+
+    @model_validator(mode="after")
+    def _salary_needs_period(self) -> "OfferSearchParams":
+        if self.salary_min is not None and self.salary_period is None:
+            raise ValueError("salary_period is required with salary_min")
+        return self
+
+
+class OfferSearchItem(BaseModel):
+    """Oferta na liście wyników wyszukiwania (bez opisu)."""
+
+    id: UUID
+    company_id: UUID
+    company_name: str
+    title: str
+    work_mode: WorkMode
+    city: str | None
+    contract_type: ContractType
+    salary_min: Decimal
+    salary_max: Decimal
+    salary_currency: str
+    salary_period: SalaryPeriod
+    active_from: datetime
+    expires_at: datetime
+    job_categories: list[str]
+    skills_required: list[str]
+    experience: str | None
+
+
+class OfferSearchResponse(BaseModel):
+    """Strona wyników wyszukiwania i liczba wszystkich pasujących ofert."""
+
+    total: int
+    items: list[OfferSearchItem]
+
+
+class OfferPublicResponse(OfferSearchItem):
+    """Pełna oferta widoczna dla kandydata (``GET /api/offers/{offer_id}``)."""
+
+    description: str
+    skills_optional: list[str]

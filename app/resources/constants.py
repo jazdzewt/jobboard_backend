@@ -38,6 +38,14 @@ OFFER_REOPEN_WINDOW_DAYS = 30
 # bo po tym czasie znika tam szkic i /save i tak by się nie udał.
 OFFER_DRAFT_TTL_SECONDS = 60 * 60
 
+# --- Wyszukiwanie ofert (GET /api/offers/search) ---
+
+# Filtruje, sortuje i stronicuje wyszukiwarka modułu AI (na kopii pól ofert z backendu).
+OFFER_SEARCH_DEFAULT_LIMIT = 20
+OFFER_SEARCH_MAX_LIMIT = 50
+# Najdalsze przesunięcie wyników; tyle samo co SEARCH_MAX_OFFSET w module AI.
+OFFER_SEARCH_MAX_OFFSET = 10_000
+
 # --- Miasta (zob. app.cities) ---
 
 # Preferowane miasto kandydata; tyle samo co kolumna ``candidate_profiles.preferred_city``.

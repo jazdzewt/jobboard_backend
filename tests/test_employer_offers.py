@@ -297,6 +297,15 @@ async def test_save_confirms_in_ai_and_saves_active_offer(
         "3-5",
         offer.active_from,
         offer.expires_at,
+        {
+            "work_mode": "hybrid",
+            "city": "Kraków",
+            "contract_type": "b2b",
+            "salary_min": "12000.00",
+            "salary_max": "18000.50",
+            "salary_period": "month",
+            "salary_currency": "PLN",
+        },
     )
     assert isinstance(offer, JobOfferEntity)
     assert offer.id == offer_uuid
@@ -1028,3 +1037,142 @@ def test_update_restores_ai_period_when_attributes_rejected(employer, session, a
     session.commit.assert_not_awaited()
     assert ai.set_offer_period.await_count == 2
     assert ai.set_offer_period.await_args_list[1].kwargs == {"active_from": old_start}
+
+
+# --- kopia pól w module AI przy edycji ---
+
+
+def test_update_offer_db_fields_sync_copy_in_ai(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, city="Gdańsk", work_mode="office").status_code == 200
+
+    ai.set_offer_details.assert_awaited_once()
+    company_id, offer_id, details = ai.set_offer_details.await_args.args
+    assert (company_id, offer_id) == (company.id, offer.id)
+    assert details == {
+        "work_mode": "office",
+        "city": "Gdańsk",
+        "contract_type": "b2b",
+        "salary_min": "1000.00",
+        "salary_max": "2000.00",
+        "salary_period": "month",
+        "salary_currency": "PLN",
+    }
+    ai.update_offer_attributes.assert_not_awaited()
+
+
+def test_update_offer_without_detail_change_skips_copy(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    # Ta sama kwota w innym zapisie nie jest zmianą.
+    assert _patch(user, offer.id, salary_max="2000.00", title="Nowy").status_code == 200
+    ai.set_offer_details.assert_not_awaited()
+
+
+def test_update_offer_restores_copy_when_attributes_rejected(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.update_offer_attributes.side_effect = AIServiceResponseError(422, "Inappropriate content!")
+
+    response = _patch(user, offer.id, salary_max="9000", title="Zły tytuł")
+
+    assert response.status_code == 422
+    session.commit.assert_not_awaited()
+    assert ai.set_offer_details.await_count == 2
+    restored = ai.set_offer_details.await_args_list[1].args[2]
+    assert restored["salary_max"] == "2000.00"
+
+
+def test_update_offer_restores_ai_when_commit_fails(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    with pytest.raises(OperationalError):
+        _patch(user, offer.id, city="Gdańsk", work_mode="office")
+
+    assert ai.set_offer_details.await_count == 2
+    assert ai.set_offer_details.await_args_list[1].args[2]["city"] is None
+
+
+def test_update_offer_when_copy_rejected_changes_nothing(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.set_offer_details.side_effect = AIServiceError("connection refused")
+
+    assert _patch(user, offer.id, salary_max="9000", title="Nowy").status_code == 503
+    session.rollback.assert_awaited_once()
+    ai.update_offer_attributes.assert_not_awaited()
+
+
+# --- cofanie zmian w module AI przy nieudanym commicie ---
+
+
+def _commit_fails(session: MagicMock) -> None:
+    session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+
+
+def test_extend_restores_old_end_in_ai_when_commit_fails(employer, session, ai) -> None:
+    user, company = employer
+    old_end = _at(5)
+    offer = _saved_offer(company, expires_at=old_end)
+    _with_offer(session, company, offer)
+    _commit_fails(session)
+    new_end = _at(40)
+
+    with pytest.raises(OperationalError):
+        _extend(user, offer.id, new_end)
+
+    session.rollback.assert_awaited_once()
+    assert [c.kwargs for c in ai.set_offer_period.await_args_list] == [
+        {"expires_at": new_end},
+        {"expires_at": old_end},
+    ]
+
+
+def test_extend_offer_missing_in_ai_has_nothing_to_restore(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.set_offer_period.side_effect = AIServiceResponseError(404, "Offer not found!")
+    _commit_fails(session)
+
+    with pytest.raises(OperationalError):
+        _extend(user, offer.id, _at(60))
+
+    ai.set_offer_period.assert_awaited_once()
+
+
+def test_close_reactivates_offer_in_ai_when_commit_fails(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    _commit_fails(session)
+
+    with pytest.raises(OperationalError):
+        _close(user, offer.id)
+
+    session.rollback.assert_awaited_once()
+    ai.set_offer_inactive.assert_awaited_once_with(company.id, offer.id)
+    ai.set_offer_active.assert_awaited_once_with(company.id, offer.id)
+
+
+def test_failed_undo_is_logged_and_commit_error_still_raised(employer, session, ai, caplog) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    _commit_fails(session)
+    ai.set_offer_active.side_effect = AIServiceError("connection refused")
+
+    with pytest.raises(OperationalError):
+        _close(user, offer.id)
+
+    assert "out of sync" in caplog.text
