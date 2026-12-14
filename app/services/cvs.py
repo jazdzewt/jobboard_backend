@@ -16,13 +16,18 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceResponseError
 from app.models.domain import CVFileEntity, UserEntity
-from app.models.schemas import CVDraftResponse, CVSaveRequest
+from app.models.schemas import (
+    CVAttributesResponse,
+    CVAttributesUpdateRequest,
+    CVDraftResponse,
+    CVSaveRequest,
+)
 from app.resources.constants import CV_DRAFT_TTL_SECONDS, CV_FILENAME_MAX_LENGTH
 from app.services.ai_errors import ai_errors
 from app.storage import Storage, StorageError
@@ -208,6 +213,73 @@ async def _delete_from_ai(ai_module_client: AIModuleClient, user_id: UUID, file_
         await ai_module_client.delete_cv(user_id, file_uuid)
     except AIServiceError:
         logger.exception("Could not delete CV %s from AI service, data is out of sync", file_uuid)
+
+
+async def _get_own_cv(db: AsyncSession, user: UserEntity, cv_id: UUID) -> CVFileEntity:
+    """Zwraca CV kandydata.
+
+    Raises:
+        HTTPException: 404, gdy kandydat nie ma takiego CV.
+    """
+    cv = await db.scalar(
+        select(CVFileEntity).where(CVFileEntity.id == cv_id, CVFileEntity.candidate_id == user.id)
+    )
+    if cv is None:
+        raise HTTPException(404, "CV not found!")
+    return cv
+
+
+def _attributes_response(cv: CVFileEntity, attributes: dict) -> CVAttributesResponse:
+    return CVAttributesResponse(
+        id=cv.id,
+        filename=cv.filename,
+        job_categories=attributes.get("job_categories") or [],
+        skills=attributes.get("skills") or [],
+        experience=attributes["experience"],
+    )
+
+
+async def get_cv_attributes(
+    db: AsyncSession, user: UserEntity, cv_id: UUID, ai_module_client: AIModuleClient
+) -> CVAttributesResponse:
+    """Zwraca atrybuty CV kandydata z modułu AI.
+
+    Raises:
+        HTTPException: 404, gdy kandydat nie ma takiego CV, 409, gdy moduł AI jeszcze
+            go nie zapisał, 502/503, gdy moduł AI nie działa.
+    """
+    cv = await _get_own_cv(db, user, cv_id)
+    with ai_errors("CV", missing_is_pending=True):
+        attributes = await ai_module_client.get_cv_attributes(user.id, cv.id)
+    return _attributes_response(cv, attributes)
+
+
+async def update_cv_attributes(
+    db: AsyncSession,
+    user: UserEntity,
+    cv_id: UUID,
+    body: CVAttributesUpdateRequest,
+    ai_module_client: AIModuleClient,
+) -> CVAttributesResponse:
+    """Zmienia atrybuty CV w module AI; pominięte pola zostają bez zmian.
+
+    Atrybuty CV są tylko w module AI, więc baza backendu się nie zmienia. Moduł AI
+    usuwa dotychczasowe dopasowania CV i liczy je od nowa. Puste żądanie tylko
+    zwraca obecne atrybuty.
+
+    Raises:
+        HTTPException: 404, gdy kandydat nie ma takiego CV, 409, gdy moduł AI jeszcze
+            go nie zapisał, kody z modułu AI (np. 422 przy niedozwolonych atrybutach),
+            502/503, gdy moduł AI nie działa.
+    """
+    changes = body.model_dump(exclude_unset=True)
+    if not changes:
+        return await get_cv_attributes(db, user, cv_id, ai_module_client)
+
+    cv = await _get_own_cv(db, user, cv_id)
+    with ai_errors("CV", missing_is_pending=True):
+        attributes = await ai_module_client.update_cv_attributes(user.id, cv.id, changes)
+    return _attributes_response(cv, attributes)
 
 
 async def delete_cv(

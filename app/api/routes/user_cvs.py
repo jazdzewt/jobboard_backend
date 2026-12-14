@@ -1,4 +1,4 @@
-"""Endpointy CV kandydata: wgranie PDF do szkicu atrybutów, zapis atrybutów i usuwanie CV."""
+"""Endpointy CV kandydata: wgranie PDF do szkicu atrybutów, zapis, edycja atrybutów i usuwanie CV."""
 
 from uuid import UUID
 
@@ -11,7 +11,13 @@ from app.api.validation import ensure_no_virus, read_cv_pdf
 from app.database import get_db
 from app.dependencies import get_ai_module_client, get_redis, get_storage, require_role
 from app.models.domain import UserEntity, UserRole
-from app.models.schemas import CVDraftResponse, CVFileResponse, CVSaveRequest
+from app.models.schemas import (
+    CVAttributesResponse,
+    CVAttributesUpdateRequest,
+    CVDraftResponse,
+    CVFileResponse,
+    CVSaveRequest,
+)
 from app.rate_limit import ai_module_rate_limit
 from app.services import cvs as cv_service
 from app.storage import Storage
@@ -85,6 +91,51 @@ async def save_cv(
             429 po przekroczeniu limitu żądań do modułu AI, 502/503, gdy moduł AI albo Redis nie działa.
     """
     return await cv_service.save_cv(db, user, body, ai_module_client, redis)
+
+
+@router.get(
+    "/attributes/{cv_id}", response_model=CVAttributesResponse, summary="Atrybuty własnego CV"
+)
+async def get_cv_attributes(
+    cv_id: UUID,
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Zwraca atrybuty CV (kategorie, skille, doświadczenie) z modułu AI, np. do edycji.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma takiego CV,
+            409, gdy moduł AI jeszcze kończy zapis CV, 502/503, gdy moduł AI nie działa.
+    """
+    return await cv_service.get_cv_attributes(db, user, cv_id, ai_module_client)
+
+
+@router.patch(
+    "/attributes/{cv_id}",
+    response_model=CVAttributesResponse,
+    dependencies=[Depends(ai_module_rate_limit)],
+    summary="Edycja atrybutów własnego CV",
+)
+async def update_cv_attributes(
+    cv_id: UUID,
+    body: CVAttributesUpdateRequest,
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Zmienia podane atrybuty CV w module AI; pominięte pola zostają bez zmian.
+
+    ``skills`` zastępuje całą listę. Moduł AI sprawdza wartości (lista kategorii
+    i poziomów doświadczenia, limity i moderacja skilli) i liczy dopasowania od nowa.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma takiego CV,
+            409, gdy moduł AI jeszcze kończy zapis CV, 422 przy niepoprawnych
+            atrybutach, 429 po przekroczeniu limitu żądań do modułu AI, 502/503,
+            gdy moduł AI nie działa.
+    """
+    return await cv_service.update_cv_attributes(db, user, cv_id, body, ai_module_client)
 
 
 @router.delete("/delete/{cv_id}", summary="Usunięcie własnego CV")

@@ -10,7 +10,7 @@
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -22,9 +22,23 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai_module_client import AIModuleClient, AIServiceError, AIServiceResponseError
-from app.models.domain import CompanyEntity, JobOfferEntity, JobOfferStatus
-from app.models.schemas import JobOfferCreateRequest, OfferDraftResponse, OfferSaveRequest
-from app.resources.constants import OFFER_DRAFT_TTL_SECONDS
+from app.models.domain import CompanyEntity, JobOfferEntity, JobOfferStatus, WorkMode
+from app.models.schemas import (
+    JobOfferCreateRequest,
+    JobOfferDetailsResponse,
+    JobOfferResponse,
+    JobOfferUpdateRequest,
+    OfferDraftResponse,
+    OfferExtendRequest,
+    OfferSaveRequest,
+    check_active_from,
+    check_publication_end,
+)
+from app.resources.constants import (
+    OFFER_DRAFT_TTL_SECONDS,
+    OFFER_MAX_DURATION_DAYS,
+    OFFER_REOPEN_WINDOW_DAYS,
+)
 from app.services.ai_errors import ai_errors
 
 logger = logging.getLogger(__name__)
@@ -234,6 +248,207 @@ async def delete_offer(
         raise
 
 
+async def _get_offer(db: AsyncSession, company: CompanyEntity, offer_id: UUID) -> JobOfferEntity:
+    """Zwraca ofertę firmy.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty.
+    """
+    offer = await db.scalar(
+        select(JobOfferEntity).where(
+            JobOfferEntity.id == offer_id, JobOfferEntity.company_id == company.id
+        )
+    )
+    if offer is None:
+        raise HTTPException(404, "Offer not found!")
+    return offer
+
+
+# Atrybuty oferty trzymane tylko w module AI (nie ma ich w ``job_offers`` backendu).
+_AI_ONLY_FIELDS = ("job_categories", "skills_required", "skills_optional", "experience")
+# Pola wysyłane do modułu AI przy zmianie; tytuł i opis są w obu miejscach.
+_AI_FIELDS = ("title", "description", *_AI_ONLY_FIELDS)
+
+
+def _details_response(offer: JobOfferEntity, attributes: dict) -> JobOfferDetailsResponse:
+    base = JobOfferResponse.model_validate(offer).model_dump()
+    return JobOfferDetailsResponse(
+        **base,
+        job_categories=attributes.get("job_categories") or [],
+        skills_required=attributes.get("skills_required") or [],
+        skills_optional=attributes.get("skills_optional") or [],
+        experience=attributes.get("experience"),
+    )
+
+
+async def get_offer_details(
+    db: AsyncSession,
+    company: CompanyEntity,
+    offer_id: UUID,
+    ai_module_client: AIModuleClient,
+) -> JobOfferDetailsResponse:
+    """Zwraca ofertę firmy z bazy razem z jej atrybutami z modułu AI.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty, 409, gdy moduł AI jeszcze
+            jej nie zapisał, 502/503, gdy moduł AI nie działa.
+    """
+    offer = await _get_offer(db, company, offer_id)
+    with ai_errors("Offer", missing_is_pending=True):
+        attributes = await ai_module_client.get_offer_attributes(company.id, offer.id)
+    return _details_response(offer, attributes)
+
+
+async def update_offer(
+    db: AsyncSession,
+    company: CompanyEntity,
+    offer_id: UUID,
+    body: JobOfferUpdateRequest,
+    ai_module_client: AIModuleClient,
+) -> JobOfferDetailsResponse:
+    """Zmienia ofertę firmy w bazie i, jeśli zmienia się treść albo atrybuty, w module AI.
+
+    Spójność (``salary_min <= salary_max``, miasto dla pracy niezdalnej) jest
+    sprawdzana na ofercie po zmianie. ``active_from`` można przesunąć tylko przed
+    startem publikacji. Kolejność jak przy zamykaniu: zmiany w bazie (bez commita),
+    moduł AI (najpierw okres publikacji, potem treść i atrybuty), commit. Gdy moduł AI
+    odrzuci zmiany albo nie działa, nic się nie zmienia; gdy zmienił już okres, a nie
+    przyjął atrybutów, okres jest w nim przywracany. Moduł AI liczy dopasowania od nowa.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty, 409, gdy moduł AI jeszcze
+            jej nie zapisał albo oferta już wystartowała, a zmienia się ``active_from``,
+            422 przy niespójnych danych albo zmianach odrzuconych przez moduł AI,
+            502/503, gdy moduł AI nie działa.
+    """
+    offer = await _get_offer(db, company, offer_id)
+    changes = body.model_dump(exclude_unset=True)
+    old_active_from = offer.active_from
+
+    if "active_from" in changes:
+        now = datetime.now(UTC)
+        if old_active_from <= now:
+            raise HTTPException(409, "Offer is already published, active_from cannot be changed!")
+        try:
+            check_active_from(changes["active_from"], now)
+            check_publication_end(offer.expires_at, max(now, changes["active_from"]))
+        except ValueError as e:
+            raise HTTPException(422, f"{e}; change expires_at first with /extend if needed")
+
+    for field, value in changes.items():
+        if field not in _AI_ONLY_FIELDS:
+            setattr(offer, field, value)
+
+    if offer.salary_min > offer.salary_max:
+        await db.rollback()
+        raise HTTPException(422, "salary_min cannot be greater than salary_max!")
+    if offer.city is None and offer.work_mode != WorkMode.REMOTE:
+        await db.rollback()
+        raise HTTPException(422, "city is required unless work_mode is remote!")
+
+    ai_changes = {field: value for field, value in changes.items() if field in _AI_FIELDS}
+    period_changed = False
+    try:
+        with ai_errors("Offer", missing_is_pending=True):
+            if "active_from" in changes:
+                await ai_module_client.set_offer_period(
+                    company.id, offer.id, active_from=changes["active_from"]
+                )
+                period_changed = True
+            if ai_changes:
+                attributes = await ai_module_client.update_offer_attributes(
+                    company.id, offer.id, ai_changes
+                )
+            else:
+                attributes = await ai_module_client.get_offer_attributes(company.id, offer.id)
+    except HTTPException:
+        await db.rollback()
+        if period_changed:
+            await _restore_ai_period(ai_module_client, company.id, offer_id, old_active_from)
+        raise
+
+    await db.commit()
+    await db.refresh(offer)
+    return _details_response(offer, attributes)
+
+
+async def _restore_ai_period(
+    ai_module_client: AIModuleClient, company_id: UUID, offer_id: UUID, active_from: datetime
+) -> None:
+    """Przywraca w module AI poprzednie ``active_from`` po nieudanej edycji; błąd jest logowany."""
+    try:
+        await ai_module_client.set_offer_period(company_id, offer_id, active_from=active_from)
+    except AIServiceError:
+        logger.exception(
+            "Could not restore active_from of offer %s in AI service, data is out of sync",
+            offer_id,
+        )
+
+
+async def extend_offer(
+    db: AsyncSession,
+    company: CompanyEntity,
+    offer_id: UUID,
+    body: OfferExtendRequest,
+    ai_module_client: AIModuleClient,
+) -> JobOfferEntity:
+    """Przedłuża ofertę albo wznawia wygasłą, ustawiając nowe ``expires_at`` (też w module AI).
+
+    Reguły:
+
+    - zamkniętej ręcznie oferty nie da się przedłużyć (409),
+    - wygasłą można wznowić najwyżej ``OFFER_REOPEN_WINDOW_DAYS`` dni po
+      wygaśnięciu (409); starszą trzeba dodać od nowa,
+    - nowe ``expires_at`` musi być późniejsze niż obecne i niż teraz, a najwyżej
+      ``OFFER_MAX_DURATION_DAYS`` dni od początku publikacji albo od teraz, gdy
+      oferta już wystartowała (422).
+
+    Kolejność jak przy zamykaniu: zmiana w bazie (bez commita), moduł AI, commit.
+    Brak oferty w module AI (404) nie jest błędem.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty, 409 albo 422 jak wyżej,
+            502/503, gdy moduł AI nie działa (wtedy data się nie zmienia).
+    """
+    offer = await _get_offer(db, company, offer_id)
+    now = datetime.now(UTC)
+
+    if offer.status == JobOfferStatus.CLOSED:
+        raise HTTPException(409, "Closed offer cannot be extended!")
+    if offer.expires_at < now - timedelta(days=OFFER_REOPEN_WINDOW_DAYS):
+        raise HTTPException(
+            409,
+            f"Offer expired more than {OFFER_REOPEN_WINDOW_DAYS} days ago, create a new one!",
+        )
+    if body.expires_at <= max(offer.expires_at, now):
+        raise HTTPException(422, "expires_at must be later than the current one and than now!")
+    if body.expires_at > max(now, offer.active_from) + timedelta(days=OFFER_MAX_DURATION_DAYS):
+        raise HTTPException(
+            422,
+            f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days after active_from!",
+        )
+
+    offer.expires_at = body.expires_at
+
+    try:
+        with ai_errors("Offer"):
+            try:
+                await ai_module_client.set_offer_period(
+                    company.id, offer_id, expires_at=body.expires_at
+                )
+            except AIServiceResponseError as e:
+                if e.status_code != 404:
+                    raise
+                logger.warning("Offer %s not found in AI service, extending only locally", offer_id)
+    except HTTPException:
+        await db.rollback()
+        raise
+
+    await db.commit()
+    await db.refresh(offer)
+    return offer
+
+
 async def close_offer(
     db: AsyncSession,
     company: CompanyEntity,
@@ -250,13 +465,7 @@ async def close_offer(
         HTTPException: 404, gdy firma nie ma takiej oferty, 502/503, gdy moduł AI
             nie działa.
     """
-    offer = await db.scalar(
-        select(JobOfferEntity).where(
-            JobOfferEntity.id == offer_id, JobOfferEntity.company_id == company.id
-        )
-    )
-    if offer is None:
-        raise HTTPException(404, "Offer not found!")
+    offer = await _get_offer(db, company, offer_id)
     if offer.status == JobOfferStatus.CLOSED:
         return offer
 

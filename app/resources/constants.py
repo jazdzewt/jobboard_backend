@@ -31,6 +31,9 @@ OFFER_SALARY_MAX = 10**10 - 1
 OFFER_MAX_DURATION_DAYS = 90
 # Jak daleko w przód można zaplanować początek publikacji oferty (active_from).
 OFFER_MAX_START_DELAY_DAYS = 90
+# Przez ile dni po wygaśnięciu można wznowić ofertę (przedłużyć expires_at). Tyle samo
+# co MATCH_RETENTION_DAYS w module AI, który potem usuwa wyniki dopasowań oferty.
+OFFER_REOPEN_WINDOW_DAYS = 30
 # Ile czeka szkic oferty między /process a /save. Tyle samo co REDIS_DRAFT_TTL w module AI,
 # bo po tym czasie znika tam szkic i /save i tak by się nie udał.
 OFFER_DRAFT_TTL_SECONDS = 60 * 60

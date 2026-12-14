@@ -1,4 +1,4 @@
-"""Endpointy ofert pracy pracodawcy: przetworzenie treści przez moduł AI, zapis, zamykanie i usuwanie."""
+"""Endpointy ofert pracy pracodawcy: przetworzenie treści przez moduł AI, zapis, edycja, przedłużanie, zamykanie i usuwanie."""
 
 from uuid import UUID
 
@@ -18,8 +18,11 @@ from app.dependencies import (
 from app.models.domain import UserEntity, UserRole
 from app.models.schemas import (
     JobOfferCreateRequest,
+    JobOfferDetailsResponse,
     JobOfferResponse,
+    JobOfferUpdateRequest,
     OfferDraftResponse,
+    OfferExtendRequest,
     OfferSaveRequest,
 )
 from app.rate_limit import ai_module_rate_limit
@@ -94,6 +97,92 @@ async def save_offer(
     company = await get_own_company(db, user)
 
     return await offer_service.save_offer(db, company, body, ai_module_client, redis)
+
+
+@router.get(
+    "/attributes/{offer_id}",
+    response_model=JobOfferDetailsResponse,
+    summary="Własna oferta z atrybutami",
+)
+async def get_offer(
+    offer_id: UUID,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Zwraca ofertę firmy razem z atrybutami z modułu AI (kategorie, skille, doświadczenie).
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
+            oferty w firmie, 409, gdy moduł AI jeszcze kończy zapis oferty, 502/503,
+            gdy moduł AI nie działa.
+    """
+    company = await get_own_company(db, user)
+
+    return await offer_service.get_offer_details(db, company, offer_id, ai_module_client)
+
+
+@router.patch(
+    "/attributes/{offer_id}",
+    response_model=JobOfferDetailsResponse,
+    dependencies=[Depends(ai_module_rate_limit)],
+    summary="Edycja własnej oferty",
+)
+async def update_offer(
+    offer_id: UUID,
+    body: JobOfferUpdateRequest,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+    blacklist_validator: InputValidator = Depends(get_blacklist_validator),
+):
+    """Zmienia podane pola oferty; pominięte zostają bez zmian.
+
+    Treść (tytuł, opis) i atrybuty (kategorie, skille, doświadczenie) są zmieniane
+    też w module AI, który moderuje tekst i liczy dopasowania od nowa. ``active_from``
+    można przesunąć tylko przed startem publikacji; ``expires_at`` zmienia ``/extend``.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
+            oferty w firmie, 409, gdy moduł AI jeszcze kończy zapis oferty albo oferta
+            już wystartowała, a zmienia się ``active_from``, 422 przy
+            niepoprawnych lub niespójnych danych, słowie z blacklisty albo treści
+            odrzuconej przez moduł AI, 429 po przekroczeniu limitu żądań do modułu AI,
+            502/503, gdy moduł AI nie działa (wtedy oferta się nie zmienia).
+    """
+    for text in (body.title, body.description):
+        if text:
+            validate_text(text, blacklist_validator)
+
+    company = await get_own_company(db, user)
+
+    return await offer_service.update_offer(db, company, offer_id, body, ai_module_client)
+
+
+@router.put(
+    "/extend/{offer_id}", response_model=JobOfferResponse, summary="Przedłużenie własnej oferty"
+)
+async def extend_offer(
+    offer_id: UUID,
+    body: OfferExtendRequest,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Przesuwa koniec publikacji oferty (``expires_at``), także w module AI.
+
+    Działa dla ofert aktywnych, zaplanowanych i wygasłych najwyżej
+    ``OFFER_REOPEN_WINDOW_DAYS`` dni temu (wznowienie). Aplikacje na ofertę zostają.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
+            oferty w firmie, 409, gdy oferta jest zamknięta albo wygasła zbyt dawno,
+            422, gdy nowa data nie jest późniejsza od obecnej i od teraz albo jest dalej
+            niż ``OFFER_MAX_DURATION_DAYS`` dni, 502/503, gdy moduł AI nie działa.
+    """
+    company = await get_own_company(db, user)
+
+    return await offer_service.extend_offer(db, company, offer_id, body, ai_module_client)
 
 
 @router.put(

@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def ai_errors(subject: str) -> Iterator[None]:
+def ai_errors(subject: str, *, missing_is_pending: bool = False) -> Iterator[None]:
     """Zamienia błędy modułu AI na odpowiedzi HTTP.
 
     Odrzucenie przez moduł AI (4xx, np. 422 przy niedozwolonej treści) jest
@@ -21,11 +21,16 @@ def ai_errors(subject: str) -> Iterator[None]:
 
     Args:
         subject: Czego dotyczy analiza (``"CV"``, ``"Offer"``), do komunikatów błędów.
+        missing_is_pending: Zamienia 404 z modułu AI na 409. Do operacji na rekordzie,
+            który jest już w bazie backendu: moduł AI zapisuje CV i oferty w tle,
+            więc tuż po ``/save`` może ich jeszcze nie mieć.
     """
     unavailable = f"{subject} analysis service is unavailable, try again later!"
     try:
         yield
     except AIServiceResponseError as e:
+        if missing_is_pending and e.status_code == 404:
+            raise HTTPException(409, f"{subject} is still being processed, try again in a moment!")
         if 400 <= e.status_code < 500:
             raise HTTPException(e.status_code, e.detail)
         logger.error("AI service error %s: %s", e.status_code, e.detail)

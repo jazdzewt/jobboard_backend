@@ -263,6 +263,78 @@ class CVFileResponse(BaseModel):
     created_at: datetime
 
 
+def _reject_nulls(model: BaseModel, fields: tuple[str, ...]) -> None:
+    """Zgłasza błąd, gdy któreś z wymaganych pól częściowej zmiany wysłano jako ``null``.
+
+    Raises:
+        ValueError: gdy pole z ``fields`` jest w żądaniu i ma wartość ``None``.
+    """
+    for field in fields:
+        if field in model.model_fields_set and getattr(model, field) is None:
+            raise ValueError(f"{field} cannot be null")
+
+
+def check_active_from(active_from: datetime, now: datetime) -> None:
+    """Sprawdza początek publikacji oferty: od dziś i najwyżej ``OFFER_MAX_START_DELAY_DAYS`` naprzód.
+
+    "Dziś" jest liczone w strefie czasowej podanej w dacie, więc godzina nie ma znaczenia.
+
+    Raises:
+        ValueError: gdy data jest sprzed dzisiejszego dnia albo za daleko w przyszłości.
+    """
+    if active_from.date() < now.astimezone(active_from.tzinfo).date():
+        raise ValueError("active_from cannot be earlier than today")
+    if active_from > now + timedelta(days=OFFER_MAX_START_DELAY_DAYS):
+        raise ValueError(f"active_from cannot be more than {OFFER_MAX_START_DELAY_DAYS} days ahead")
+
+
+def check_publication_end(expires_at: datetime, start: datetime) -> None:
+    """Sprawdza koniec publikacji: po ``start`` i najwyżej ``OFFER_MAX_DURATION_DAYS`` od niego.
+
+    Args:
+        start: Początek publikacji, ale nie wcześniejszy niż teraz.
+
+    Raises:
+        ValueError: gdy koniec nie jest po początku albo publikacja byłaby za długa.
+    """
+    if expires_at <= start:
+        raise ValueError("expires_at must be in the future and after active_from")
+    if expires_at > start + timedelta(days=OFFER_MAX_DURATION_DAYS):
+        raise ValueError(
+            f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days after active_from"
+        )
+
+
+class CVAttributesResponse(BaseModel):
+    """Atrybuty zapisanego CV z modułu AI."""
+
+    id: UUID
+    filename: str
+    job_categories: list[str]
+    skills: list[str]
+    experience: str
+
+
+class CVAttributesUpdateRequest(BaseModel):
+    """Częściowa zmiana atrybutów CV; pominięte pola zostają bez zmian.
+
+    Podanie ``skills`` zastępuje całą listę. Pól nie da się wyczyścić (``null``),
+    bo CV musi mieć kategorie, skille i doświadczenie. Dozwolone wartości sprawdza
+    moduł AI.
+    """
+
+    job_categories: list[AIAttribute] | None = Field(
+        default=None, max_length=CV_ATTRIBUTE_MAX_ITEMS
+    )
+    skills: list[AIAttribute] | None = Field(default=None, max_length=CV_ATTRIBUTE_MAX_ITEMS)
+    experience: AIAttribute | None = None
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self) -> "CVAttributesUpdateRequest":
+        _reject_nulls(self, ("job_categories", "skills", "experience"))
+        return self
+
+
 class JobOfferCreateRequest(BaseModel):
     """Dane nowej oferty pracy (``POST /api/employer/offers/process``).
 
@@ -299,22 +371,77 @@ class JobOfferCreateRequest(BaseModel):
         now = datetime.now(UTC)
         start = now
         if self.active_from is not None:
-            # "Dziś" w strefie czasowej klienta, więc godzina nie ma znaczenia.
-            if self.active_from.date() < now.astimezone(self.active_from.tzinfo).date():
-                raise ValueError("active_from cannot be earlier than today")
-            if self.active_from > now + timedelta(days=OFFER_MAX_START_DELAY_DAYS):
-                raise ValueError(
-                    f"active_from cannot be more than {OFFER_MAX_START_DELAY_DAYS} days ahead"
-                )
+            check_active_from(self.active_from, now)
             start = max(now, self.active_from)
-
-        if self.expires_at <= start:
-            raise ValueError("expires_at must be in the future and after active_from")
-        if self.expires_at > start + timedelta(days=OFFER_MAX_DURATION_DAYS):
-            raise ValueError(
-                f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days after active_from"
-            )
+        check_publication_end(self.expires_at, start)
         return self
+
+
+class JobOfferUpdateRequest(BaseModel):
+    """Częściowa zmiana oferty (``PATCH /api/employer/offers/attributes/{offer_id}``).
+
+    Pominięte pola zostają bez zmian. ``null`` czyści tylko ``city`` (dozwolone dla
+    pracy zdalnej) i ``experience`` (oferta bez wymaganego doświadczenia).
+    ``skills_required`` i ``skills_optional`` zastępują całe listy danego rodzaju.
+    Tytuł, opis, kategorie, skille i doświadczenie trafiają też do modułu AI.
+
+    ``active_from`` można przesunąć tylko w ofercie, która jeszcze nie wystartowała
+    (reguły jak przy dodawaniu, a obecne ``expires_at`` musi dalej pasować).
+    ``expires_at`` zmienia się przez ``/extend``.
+    """
+
+    title: OfferTitle | None = None
+    description: OfferDescription | None = None
+    work_mode: WorkMode | None = None
+    city: PolishCity | None = None
+    contract_type: ContractType | None = None
+    salary_min: Salary | None = None
+    salary_max: Salary | None = None
+    salary_currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] | None = None
+    salary_period: SalaryPeriod | None = None
+    job_categories: list[AIAttribute] | None = Field(
+        default=None, max_length=CV_ATTRIBUTE_MAX_ITEMS
+    )
+    skills_required: list[AIAttribute] | None = Field(
+        default=None, max_length=CV_ATTRIBUTE_MAX_ITEMS
+    )
+    skills_optional: list[AIAttribute] | None = Field(
+        default=None, max_length=CV_ATTRIBUTE_MAX_ITEMS
+    )
+    experience: AIAttribute | None = None
+    active_from: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _required_fields_not_null(self) -> "JobOfferUpdateRequest":
+        _reject_nulls(
+            self,
+            (
+                "title",
+                "description",
+                "work_mode",
+                "contract_type",
+                "salary_min",
+                "salary_max",
+                "salary_currency",
+                "salary_period",
+                "job_categories",
+                "skills_required",
+                "skills_optional",
+                "active_from",
+            ),
+        )
+        return self
+
+
+class OfferExtendRequest(BaseModel):
+    """Nowa data końca publikacji oferty (``PUT /api/employer/offers/extend/{offer_id}``).
+
+    Musi być późniejsza niż obecne ``expires_at`` i niż teraz, a najwyżej
+    ``OFFER_MAX_DURATION_DAYS`` dni od początku publikacji (albo od teraz, gdy oferta
+    już wystartowała).
+    """
+
+    expires_at: AwareDatetime
 
 
 class JobOfferResponse(BaseModel):
@@ -367,3 +494,12 @@ class OfferSaveRequest(BaseModel):
     skills_required: list[AIAttribute] = Field(max_length=CV_ATTRIBUTE_MAX_ITEMS)
     skills_optional: list[AIAttribute] = Field(default=[], max_length=CV_ATTRIBUTE_MAX_ITEMS)
     experience: AIAttribute | None = None
+
+
+class JobOfferDetailsResponse(JobOfferResponse):
+    """Oferta pracy razem z atrybutami z modułu AI."""
+
+    job_categories: list[str]
+    skills_required: list[str]
+    skills_optional: list[str]
+    experience: str | None

@@ -430,3 +430,119 @@ def test_delete_cv_as_employer_returns_403(session, ai) -> None:
 
     assert _delete_cv(user, uuid4()).status_code == 403
     ai.delete_cv.assert_not_awaited()
+
+
+# --- atrybuty ---
+
+AI_ATTRIBUTES = {
+    "user_uuid": "ignored",
+    "file_uuid": "ignored",
+    "filename": "cv.pdf",
+    "job_categories": ["Backend"],
+    "skills": ["Python", "SQL"],
+    "experience": "3-5",
+}
+
+
+def _own_cv(session: MagicMock, user: UserEntity) -> CVFileEntity:
+    cv = CVFileEntity(
+        id=uuid4(),
+        candidate_id=user.id,
+        filename="cv_jan.pdf",
+        storage_path="x",
+        is_active=True,
+        consent_at=datetime.now(UTC),
+    )
+    session.scalar = AsyncMock(return_value=cv)
+    return cv
+
+
+def test_get_cv_attributes_returns_ai_attributes(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.get_cv_attributes.return_value = AI_ATTRIBUTES
+
+    response = client.get(f"{URL}/attributes/{cv.id}", headers=bearer(candidate))
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": str(cv.id),
+        "filename": "cv_jan.pdf",
+        "job_categories": ["Backend"],
+        "skills": ["Python", "SQL"],
+        "experience": "3-5",
+    }
+    ai.get_cv_attributes.assert_awaited_once_with(candidate.id, cv.id)
+
+
+def test_get_attributes_of_unknown_cv_returns_404(candidate, session, ai) -> None:
+    session.scalar = AsyncMock(return_value=None)
+
+    response = client.get(f"{URL}/attributes/{uuid4()}", headers=bearer(candidate))
+
+    assert response.status_code == 404
+    ai.get_cv_attributes.assert_not_awaited()
+
+
+def test_get_attributes_of_cv_not_yet_in_ai_returns_409(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.get_cv_attributes.side_effect = AIServiceResponseError(404, "File not found!")
+
+    response = client.get(f"{URL}/attributes/{cv.id}", headers=bearer(candidate))
+
+    assert response.status_code == 409
+
+
+def test_update_cv_attributes_sends_only_changed_fields(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.update_cv_attributes.return_value = AI_ATTRIBUTES | {"skills": ["Go"]}
+
+    response = client.patch(
+        f"{URL}/attributes/{cv.id}", json={"skills": ["Go"]}, headers=bearer(candidate)
+    )
+
+    assert response.status_code == 200
+    assert response.json()["skills"] == ["Go"]
+    ai.update_cv_attributes.assert_awaited_once_with(candidate.id, cv.id, {"skills": ["Go"]})
+
+
+def test_update_cv_attributes_empty_body_only_reads(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.get_cv_attributes.return_value = AI_ATTRIBUTES
+
+    response = client.patch(f"{URL}/attributes/{cv.id}", json={}, headers=bearer(candidate))
+
+    assert response.status_code == 200
+    ai.update_cv_attributes.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["job_categories", "skills", "experience"])
+def test_update_cv_attributes_rejects_null(candidate, session, ai, field) -> None:
+    cv = _own_cv(session, candidate)
+
+    response = client.patch(
+        f"{URL}/attributes/{cv.id}", json={field: None}, headers=bearer(candidate)
+    )
+
+    assert response.status_code == 422
+    ai.update_cv_attributes.assert_not_awaited()
+
+
+def test_update_cv_attributes_rejected_by_ai_passes_error(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.update_cv_attributes.side_effect = AIServiceResponseError(422, "Wrong experience format!")
+
+    response = client.patch(
+        f"{URL}/attributes/{cv.id}", json={"experience": "10+"}, headers=bearer(candidate)
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Wrong experience format!"}
+
+
+def test_update_cv_attributes_as_employer_returns_403(session, ai) -> None:
+    user = make_user(UserRole.EMPLOYER, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    response = client.patch(f"{URL}/attributes/{uuid4()}", json={}, headers=bearer(user))
+
+    assert response.status_code == 403

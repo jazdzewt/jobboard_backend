@@ -189,6 +189,31 @@ async def test_set_offer_inactive_sends_company_in_form() -> None:
 
 
 @pytest.mark.asyncio
+async def test_set_offer_period_sends_only_given_dates() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="ok")
+
+    client = _client(handler)
+    await client.set_offer_period(
+        company_uuid, offer_uuid, expires_at=datetime(2027, 2, 1, 12, 0, tzinfo=UTC)
+    )
+    await client.set_offer_period(
+        company_uuid, offer_uuid, active_from=datetime(2027, 1, 5, 8, 0, tzinfo=UTC)
+    )
+
+    assert {(r.method, r.url.path) for r in seen} == {("PUT", f"/offers/period/{offer_uuid}")}
+    bodies = [httpx.Response(200, content=r.read()).json() for r in seen]
+    assert bodies == [
+        {"company_uuid": str(company_uuid), "expires_at": "2027-02-01T12:00:00+00:00"},
+        {"company_uuid": str(company_uuid), "active_from": "2027-01-05T08:00:00+00:00"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_delete_offer_sends_company_in_form() -> None:
     company_uuid, offer_uuid = uuid4(), uuid4()
     seen: list[httpx.Request] = []
@@ -234,3 +259,50 @@ async def test_delete_all_offers_server_error_raises() -> None:
 
     with pytest.raises(AIServiceResponseError):
         await _client(handler).delete_all_offers(uuid4())
+
+
+@pytest.mark.asyncio
+async def test_attribute_reads_use_owner_in_path() -> None:
+    owner, record = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"skills": []})
+
+    client = _client(handler)
+    await client.get_cv_attributes(owner, record)
+    await client.get_offer_attributes(owner, record)
+
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("GET", f"/cvs/attributes/{owner}/{record}"),
+        ("GET", f"/offers/attributes/{owner}/{record}"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_attribute_updates_send_ids_and_only_changes() -> None:
+    owner, record = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    client = _client(handler)
+    await client.update_cv_attributes(owner, record, {"skills": ["Go"]})
+    await client.update_offer_attributes(owner, record, {"experience": None})
+
+    cv_request, offer_request = seen
+    assert (cv_request.method, cv_request.url.path) == ("PATCH", "/cvs/attributes")
+    assert httpx.Response(200, content=cv_request.read()).json() == {
+        "user_uuid": str(owner),
+        "file_uuid": str(record),
+        "skills": ["Go"],
+    }
+    assert (offer_request.method, offer_request.url.path) == ("PATCH", "/offers/attributes")
+    assert httpx.Response(200, content=offer_request.read()).json() == {
+        "company_uuid": str(owner),
+        "offer_uuid": str(record),
+        "experience": None,
+    }

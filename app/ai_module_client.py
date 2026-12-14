@@ -110,6 +110,35 @@ class AIModuleClient:
             },
         )
 
+    async def get_cv_attributes(self, user_uuid: UUID, file_uuid: UUID) -> dict[str, Any]:
+        """Zwraca atrybuty zapisanego CV (``GET /cvs/attributes/{user_uuid}/{file_uuid}``).
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiego CV (404).
+        """
+        return await self._request("GET", f"/cvs/attributes/{user_uuid}/{file_uuid}")
+
+    async def update_cv_attributes(
+        self, user_uuid: UUID, file_uuid: UUID, changes: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Zmienia atrybuty CV przez ``PATCH /cvs/attributes`` i zwraca je po zmianie.
+
+        Args:
+            changes: Tylko zmieniane pola (``job_categories``, ``skills``, ``experience``).
+
+        Moduł AI usuwa dotychczasowe dopasowania CV i zleca ich ponowne policzenie.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiego CV (404) albo odrzucił atrybuty (422).
+        """
+        return await self._request(
+            "PATCH",
+            "/cvs/attributes",
+            json={"user_uuid": str(user_uuid), "file_uuid": str(file_uuid)} | changes,
+        )
+
     async def delete_cv(self, user_uuid: UUID, file_uuid: UUID) -> None:
         """Usuwa CV z modułu AI (``DELETE /cvs/delete/{file_uuid}``).
 
@@ -198,6 +227,38 @@ class AIModuleClient:
             },
         )
 
+    async def get_offer_attributes(self, company_uuid: UUID, offer_uuid: UUID) -> dict[str, Any]:
+        """Zwraca atrybuty zapisanej oferty (``GET /offers/attributes/{company_uuid}/{offer_uuid}``).
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404).
+        """
+        return await self._request("GET", f"/offers/attributes/{company_uuid}/{offer_uuid}")
+
+    async def update_offer_attributes(
+        self, company_uuid: UUID, offer_uuid: UUID, changes: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Zmienia treść i atrybuty oferty przez ``PATCH /offers/attributes``.
+
+        Args:
+            changes: Tylko zmieniane pola (``title``, ``description``, ``job_categories``,
+                ``skills_required``, ``skills_optional``, ``experience``). Jawne
+                ``experience: None`` usuwa wymaganie doświadczenia.
+
+        Moduł AI moderuje zmieniony tekst, usuwa dotychczasowe dopasowania oferty
+        i zleca ich ponowne policzenie.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404) albo odrzucił zmiany (422).
+        """
+        return await self._request(
+            "PATCH",
+            "/offers/attributes",
+            json={"company_uuid": str(company_uuid), "offer_uuid": str(offer_uuid)} | changes,
+        )
+
     async def set_offer_inactive(self, company_uuid: UUID, offer_uuid: UUID) -> None:
         """Dezaktywuje ofertę w module AI (``PUT /offers/set_inactive/{offer_uuid}``).
 
@@ -211,6 +272,31 @@ class AIModuleClient:
         await self._request(
             "PUT", f"/offers/set_inactive/{offer_uuid}", data={"company_uuid": str(company_uuid)}
         )
+
+    async def set_offer_period(
+        self,
+        company_uuid: UUID,
+        offer_uuid: UUID,
+        *,
+        active_from: datetime | None = None,
+        expires_at: datetime | None = None,
+    ) -> None:
+        """Zmienia początek i/lub koniec publikacji oferty (``PUT /offers/period/{offer_uuid}``).
+
+        Wysyłane są tylko podane daty. Moduł AI zleca przeliczenie dopasowań, bo wyniki
+        wygasłej oferty mogły zostać usunięte.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404) albo po zmianie
+                koniec nie byłby po początku (422).
+        """
+        body: dict[str, str] = {"company_uuid": str(company_uuid)}
+        if active_from is not None:
+            body["active_from"] = active_from.isoformat()
+        if expires_at is not None:
+            body["expires_at"] = expires_at.isoformat()
+        await self._request("PUT", f"/offers/period/{offer_uuid}", json=body)
 
     async def delete_offer(self, company_uuid: UUID, offer_uuid: UUID) -> None:
         """Usuwa ofertę z modułu AI (``DELETE /offers/delete/{offer_uuid}``).

@@ -18,6 +18,7 @@ from app.resources.constants import (
     OFFER_DRAFT_TTL_SECONDS,
     OFFER_MAX_DURATION_DAYS,
     OFFER_MAX_START_DELAY_DAYS,
+    OFFER_REOPEN_WINDOW_DAYS,
 )
 from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
@@ -655,3 +656,375 @@ def test_close_offer_as_candidate_returns_403(session, ai) -> None:
 
     assert _close(user, uuid4()).status_code == 403
     ai.set_offer_inactive.assert_not_awaited()
+
+
+# --- przedłużanie ---
+
+
+def _extend(user: UserEntity, offer_id: UUID, expires_at: datetime):
+    return client.put(
+        f"{URL}/extend/{offer_id}",
+        json={"expires_at": expires_at.isoformat()},
+        headers=bearer(user),
+    )
+
+
+def _at(days: float) -> datetime:
+    return datetime.now(UTC) + timedelta(days=days)
+
+
+def test_extend_offer_sets_new_end_in_db_and_ai(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, expires_at=_at(5))
+    _with_offer(session, company, offer)
+    new_end = _at(40)
+
+    response = _extend(user, offer.id, new_end)
+
+    assert response.status_code == 200
+    assert offer.expires_at == new_end
+    assert datetime.fromisoformat(response.json()["expires_at"]) == new_end
+    ai.set_offer_period.assert_awaited_once_with(company.id, offer.id, expires_at=new_end)
+    session.commit.assert_awaited_once()
+
+
+def test_extend_reopens_recently_expired_offer(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(-40), expires_at=_at(-3))
+    _with_offer(session, company, offer)
+
+    assert _extend(user, offer.id, _at(30)).status_code == 200
+    ai.set_offer_period.assert_awaited_once()
+
+
+def test_extend_offer_expired_too_long_ago_returns_409(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(
+        company, active_from=_at(-90), expires_at=_at(-OFFER_REOPEN_WINDOW_DAYS - 1)
+    )
+    _with_offer(session, company, offer)
+
+    assert _extend(user, offer.id, _at(30)).status_code == 409
+    ai.set_offer_period.assert_not_awaited()
+
+
+def test_extend_closed_offer_returns_409(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, status="closed")
+    _with_offer(session, company, offer)
+
+    assert _extend(user, offer.id, _at(60)).status_code == 409
+    ai.set_offer_period.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("current_end", "new_end"),
+    [
+        (10, 5),  # wcześniej niż obecny koniec
+        (-3, -1),  # wznowienie, ale nowa data też w przeszłości
+        (10, OFFER_MAX_DURATION_DAYS + 1),  # za daleko od teraz
+    ],
+)
+def test_extend_offer_rejects_invalid_date(employer, session, ai, current_end, new_end) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(-30), expires_at=_at(current_end))
+    _with_offer(session, company, offer)
+
+    assert _extend(user, offer.id, _at(new_end)).status_code == 422
+    ai.set_offer_period.assert_not_awaited()
+
+
+def test_extend_offer_to_same_end_returns_422(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    assert _extend(user, offer.id, offer.expires_at).status_code == 422
+    ai.set_offer_period.assert_not_awaited()
+
+
+def test_extend_offer_without_timezone_returns_422(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    response = client.put(
+        f"{URL}/extend/{offer.id}", json={"expires_at": "2030-01-01T12:00:00"}, headers=bearer(user)
+    )
+
+    assert response.status_code == 422
+
+
+def test_extend_offer_not_found_returns_404(employer, session, ai) -> None:
+    user, company = employer
+    _with_offer(session, company, None)
+
+    assert _extend(user, uuid4(), _at(30)).status_code == 404
+
+
+def test_extend_offer_when_ai_down_keeps_old_end(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.set_offer_period.side_effect = AIServiceError("connection refused")
+
+    assert _extend(user, offer.id, _at(60)).status_code == 503
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+
+
+def test_extend_offer_missing_in_ai_still_extends(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.set_offer_period.side_effect = AIServiceResponseError(404, "Offer not found!")
+
+    assert _extend(user, offer.id, _at(60)).status_code == 200
+    session.commit.assert_awaited_once()
+
+
+# --- szczegóły i edycja ---
+
+OFFER_ATTRIBUTES = {
+    "company_uuid": "ignored",
+    "offer_uuid": "ignored",
+    "title": "Python developer",
+    "description": "Opis",
+    "job_categories": ["Backend"],
+    "skills_required": ["Python"],
+    "skills_optional": ["Docker"],
+    "experience": "3-5",
+}
+
+
+def _patch(user: UserEntity, offer_id: UUID, **changes):
+    return client.patch(f"{URL}/attributes/{offer_id}", json=changes, headers=bearer(user))
+
+
+def test_get_offer_returns_db_fields_and_ai_attributes(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.get_offer_attributes.return_value = OFFER_ATTRIBUTES
+
+    response = client.get(f"{URL}/attributes/{offer.id}", headers=bearer(user))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == str(offer.id)
+    assert body["salary_max"] == "2000"
+    assert body["skills_required"] == ["Python"]
+    assert body["experience"] == "3-5"
+    ai.get_offer_attributes.assert_awaited_once_with(company.id, offer.id)
+
+
+def test_get_offer_not_yet_in_ai_returns_409(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.get_offer_attributes.side_effect = AIServiceResponseError(404, "Offer not found!")
+
+    response = client.get(f"{URL}/attributes/{offer.id}", headers=bearer(user))
+
+    assert response.status_code == 409
+
+
+def test_update_offer_db_only_fields_do_not_change_ai(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.get_offer_attributes.return_value = OFFER_ATTRIBUTES
+
+    response = _patch(user, offer.id, salary_max="5000", contract_type="uop")
+
+    assert response.status_code == 200
+    assert offer.salary_max == 5000
+    assert offer.contract_type == "uop"
+    ai.update_offer_attributes.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
+def test_update_offer_sends_text_and_attributes_to_ai(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.update_offer_attributes.return_value = OFFER_ATTRIBUTES | {"title": "Go developer"}
+
+    response = _patch(user, offer.id, title="Go developer", skills_required=["Go"], experience=None)
+
+    assert response.status_code == 200
+    assert offer.title == "Go developer"
+    ai.update_offer_attributes.assert_awaited_once_with(
+        company.id,
+        offer.id,
+        {"title": "Go developer", "skills_required": ["Go"], "experience": None},
+    )
+    session.commit.assert_awaited_once()
+
+
+def test_update_offer_to_remote_can_clear_city(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, work_mode="office", city="Kraków")
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, work_mode="remote", city=None).status_code == 200
+    assert offer.city is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"salary_min": "3000"},  # większe niż obecne salary_max (2000)
+        {"work_mode": "office"},  # oferta bez miasta przestaje być zdalna
+    ],
+)
+def test_update_offer_rejects_inconsistent_result(employer, session, ai, changes) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, **changes).status_code == 422
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+    ai.update_offer_attributes.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"title": None},
+        {"salary_min": None},
+        {"skills_required": None},
+        {"city": "Atlantyda"},
+        {"title": f"Oferta {BLACKLISTED_WORD}"},
+    ],
+)
+def test_update_offer_rejects_invalid_fields(employer, session, ai, changes) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, **changes).status_code == 422
+    session.commit.assert_not_awaited()
+
+
+def test_update_offer_rejected_by_ai_keeps_offer(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.update_offer_attributes.side_effect = AIServiceResponseError(422, "Inappropriate content!")
+
+    response = _patch(user, offer.id, description="Nowy opis")
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Inappropriate content!"}
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+
+
+def test_update_offer_when_ai_down_returns_503(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.update_offer_attributes.side_effect = AIServiceError("connection refused")
+
+    assert _patch(user, offer.id, title="Nowy").status_code == 503
+    session.rollback.assert_awaited_once()
+
+
+def test_update_offer_not_found_returns_404(employer, session, ai) -> None:
+    user, company = employer
+    _with_offer(session, company, None)
+
+    assert _patch(user, uuid4(), title="Nowy").status_code == 404
+    ai.update_offer_attributes.assert_not_awaited()
+
+
+def test_extend_scheduled_offer_counts_limit_from_its_start(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(60), expires_at=_at(70))
+    _with_offer(session, company, offer)
+
+    # 140 dni od teraz, ale 80 od startu publikacji.
+    assert _extend(user, offer.id, _at(140)).status_code == 200
+
+
+# --- przesuwanie active_from ---
+
+
+def test_update_moves_start_of_scheduled_offer(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(5), expires_at=_at(30))
+    _with_offer(session, company, offer)
+    new_start = _at(10)
+
+    response = _patch(user, offer.id, active_from=new_start.isoformat())
+
+    assert response.status_code == 200
+    assert offer.active_from == new_start
+    ai.set_offer_period.assert_awaited_once_with(company.id, offer.id, active_from=new_start)
+    ai.update_offer_attributes.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
+def test_update_active_from_of_published_offer_returns_409(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(-1), expires_at=_at(30))
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, active_from=_at(3).isoformat()).status_code == 409
+    ai.set_offer_period.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "new_start",
+    [
+        -2,  # w przeszłości
+        OFFER_MAX_START_DELAY_DAYS + 1,  # za daleko
+        35,  # po obecnym expires_at
+    ],
+)
+def test_update_rejects_invalid_active_from(employer, session, ai, new_start) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(5), expires_at=_at(30))
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, active_from=_at(new_start).isoformat()).status_code == 422
+    ai.set_offer_period.assert_not_awaited()
+
+
+def test_update_active_from_rejects_too_long_publication(employer, session, ai) -> None:
+    user, company = employer
+    # Przesunięcie startu na jutro wydłużyłoby publikację do ~99 dni.
+    offer = _saved_offer(company, active_from=_at(20), expires_at=_at(100))
+    _with_offer(session, company, offer)
+
+    response = _patch(user, offer.id, active_from=_at(1).isoformat())
+
+    assert response.status_code == 422
+    assert "/extend" in response.json()["detail"]
+
+
+def test_update_active_from_null_returns_422(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, active_from=_at(5))
+    _with_offer(session, company, offer)
+
+    assert _patch(user, offer.id, active_from=None).status_code == 422
+
+
+def test_update_restores_ai_period_when_attributes_rejected(employer, session, ai) -> None:
+    user, company = employer
+    old_start = _at(5)
+    offer = _saved_offer(company, active_from=old_start, expires_at=_at(30))
+    _with_offer(session, company, offer)
+    ai.update_offer_attributes.side_effect = AIServiceResponseError(422, "Inappropriate content!")
+
+    response = _patch(user, offer.id, active_from=_at(10).isoformat(), title="Nowy tytuł")
+
+    assert response.status_code == 422
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+    assert ai.set_offer_period.await_count == 2
+    assert ai.set_offer_period.await_args_list[1].kwargs == {"active_from": old_start}
