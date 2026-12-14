@@ -33,6 +33,7 @@ from app.resources.constants import (
     CV_ATTRIBUTE_MAX_LENGTH,
     OFFER_DESCRIPTION_MAX_LENGTH,
     OFFER_MAX_DURATION_DAYS,
+    OFFER_MAX_START_DELAY_DAYS,
     OFFER_SALARY_MAX,
     OFFER_TITLE_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
@@ -267,8 +268,13 @@ class JobOfferCreateRequest(BaseModel):
 
     Widełki wynagrodzenia są wymagane (art. 18³ca Kodeksu pracy). Miasto musi być
     z listy miast w Polsce (``GET /api/constants/cities``) i jest wymagane, chyba że
-    praca jest zdalna. ``expires_at`` musi być w przyszłości, najwyżej
-    ``OFFER_MAX_DURATION_DAYS`` dni od teraz (sprawdzane też przy ``/save``).
+    praca jest zdalna.
+
+    ``active_from`` to początek publikacji: nie wcześniej niż dziś (dzień liczony
+    w strefie czasowej podanej w dacie) i najwyżej ``OFFER_MAX_START_DELAY_DAYS`` dni
+    naprzód. Pominięte oznacza publikację od razu po zapisie. ``expires_at`` musi być
+    w przyszłości, po ``active_from`` i najwyżej ``OFFER_MAX_DURATION_DAYS`` dni od
+    początku publikacji. Daty są sprawdzane ponownie przy ``/save``.
     """
 
     title: OfferTitle
@@ -280,6 +286,7 @@ class JobOfferCreateRequest(BaseModel):
     salary_max: Salary
     salary_currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = "PLN"
     salary_period: SalaryPeriod
+    active_from: AwareDatetime | None = None
     expires_at: AwareDatetime
 
     @model_validator(mode="after")
@@ -290,10 +297,23 @@ class JobOfferCreateRequest(BaseModel):
             raise ValueError("salary_min cannot be greater than salary_max")
 
         now = datetime.now(UTC)
-        if self.expires_at <= now:
-            raise ValueError("expires_at must be in the future")
-        if self.expires_at > now + timedelta(days=OFFER_MAX_DURATION_DAYS):
-            raise ValueError(f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days ahead")
+        start = now
+        if self.active_from is not None:
+            # "Dziś" w strefie czasowej klienta, więc godzina nie ma znaczenia.
+            if self.active_from.date() < now.astimezone(self.active_from.tzinfo).date():
+                raise ValueError("active_from cannot be earlier than today")
+            if self.active_from > now + timedelta(days=OFFER_MAX_START_DELAY_DAYS):
+                raise ValueError(
+                    f"active_from cannot be more than {OFFER_MAX_START_DELAY_DAYS} days ahead"
+                )
+            start = max(now, self.active_from)
+
+        if self.expires_at <= start:
+            raise ValueError("expires_at must be in the future and after active_from")
+        if self.expires_at > start + timedelta(days=OFFER_MAX_DURATION_DAYS):
+            raise ValueError(
+                f"expires_at cannot be more than {OFFER_MAX_DURATION_DAYS} days after active_from"
+            )
         return self
 
 
@@ -314,6 +334,7 @@ class JobOfferResponse(BaseModel):
     salary_currency: str
     salary_period: SalaryPeriod
     status: JobOfferStatus
+    active_from: datetime
     expires_at: datetime
     created_at: datetime
 

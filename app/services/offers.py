@@ -10,13 +10,14 @@
 
 import json
 import logging
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -102,7 +103,8 @@ async def save_offer(
 ) -> JobOfferEntity:
     """Zatwierdza atrybuty szkicu w module AI i zapisuje ofertę w bazie jako aktywną.
 
-    Moduł AI zapisuje ofertę od razu jako aktywną, więc w bazie też ma status ``active``.
+    Moduł AI zapisuje ofertę od razu jako aktywną, więc w bazie też ma status ``active``;
+    kandydaci widzą ją dopiero od ``active_from``.
     Dane ze szkicu są walidowane ponownie, bo ``expires_at`` mogło w międzyczasie minąć.
     Wiersz jest zapisywany (``flush``) przed wywołaniem modułu AI, żeby drugi zapis
     tego samego szkicu zatrzymał się na kluczu głównym, zanim oferta trafi do modułu AI.
@@ -127,7 +129,9 @@ async def save_offer(
         id=body.offer_uuid,
         company_id=company.id,
         status=JobOfferStatus.ACTIVE,
-        **data.model_dump(),
+        # Bez daty w żądaniu publikacja zaczyna się w chwili zapisu, a nie /process.
+        active_from=data.active_from or datetime.now(UTC),
+        **data.model_dump(exclude={"active_from"}),
     )
     db.add(offer)
     try:
@@ -145,6 +149,8 @@ async def save_offer(
                 body.skills_required,
                 body.skills_optional,
                 body.experience,
+                offer.active_from,
+                offer.expires_at,
             )
     except HTTPException:
         await db.rollback()
@@ -226,6 +232,51 @@ async def delete_offer(
         await db.rollback()
         logger.exception("Offer %s deleted from AI service but not from database", offer_id)
         raise
+
+
+async def close_offer(
+    db: AsyncSession,
+    company: CompanyEntity,
+    offer_id: UUID,
+    ai_module_client: AIModuleClient,
+) -> JobOfferEntity:
+    """Zamyka ofertę firmy przed ``expires_at`` (status ``closed``) i dezaktywuje ją w module AI.
+
+    Kolejność jak przy usuwaniu: zmiana w bazie (bez commita), moduł AI, commit.
+    Gdy moduł AI nie działa, oferta zostaje otwarta. Brak oferty w module AI (404)
+    nie jest błędem. Zamknięcie już zamkniętej oferty niczego nie zmienia.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty, 502/503, gdy moduł AI
+            nie działa.
+    """
+    offer = await db.scalar(
+        select(JobOfferEntity).where(
+            JobOfferEntity.id == offer_id, JobOfferEntity.company_id == company.id
+        )
+    )
+    if offer is None:
+        raise HTTPException(404, "Offer not found!")
+    if offer.status == JobOfferStatus.CLOSED:
+        return offer
+
+    offer.status = JobOfferStatus.CLOSED
+
+    try:
+        with ai_errors("Offer"):
+            try:
+                await ai_module_client.set_offer_inactive(company.id, offer_id)
+            except AIServiceResponseError as e:
+                if e.status_code != 404:
+                    raise
+                logger.warning("Offer %s not found in AI service, closing only locally", offer_id)
+    except HTTPException:
+        await db.rollback()
+        raise
+
+    await db.commit()
+    await db.refresh(offer)
+    return offer
 
 
 async def delete_all_from_ai_module(ai_module_client: AIModuleClient, company_id: UUID) -> None:

@@ -276,7 +276,8 @@ class JobOfferEntity(Base):
     """Oferta pracy firmy; ``id`` odpowiada ``offer_uuid`` w module AI.
 
     Widełki wynagrodzenia są wymagane (art. 18³ca Kodeksu pracy). ``city`` może
-    być puste tylko dla ofert zdalnych.
+    być puste tylko dla ofert zdalnych. Oferta jest widoczna dla kandydatów, gdy ma
+    status ``active`` i ``active_from <= teraz < expires_at``.
     """
 
     __tablename__ = "job_offers"
@@ -286,6 +287,7 @@ class JobOfferEntity(Base):
         CheckConstraint(
             "city IS NOT NULL OR work_mode = 'remote'", name="ck_job_offers_city_required"
         ),
+        CheckConstraint("active_from < expires_at", name="ck_job_offers_active_period"),
         Index("ix_job_offers_status_expires_at", "status", "expires_at"),
     )
 
@@ -319,6 +321,10 @@ class JobOfferEntity(Base):
         nullable=False,
         default=JobOfferStatus.DRAFT,
         server_default=JobOfferStatus.DRAFT.value,
+    )
+    # Początek publikacji; domyślnie moment zapisu oferty.
+    active_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # Dodatkowe pytania formularza aplikacyjnego definiowane przez pracodawcę.

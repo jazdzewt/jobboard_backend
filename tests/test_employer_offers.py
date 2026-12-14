@@ -1,7 +1,7 @@
 """Testy dodawania ofert pracy (``/api/employer/offers/process`` i ``/save``) bez bazy i modułu AI."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -17,6 +17,7 @@ from app.resources.constants import (
     AI_MODULE_RATE_LIMIT,
     OFFER_DRAFT_TTL_SECONDS,
     OFFER_MAX_DURATION_DAYS,
+    OFFER_MAX_START_DELAY_DAYS,
 )
 from tests.conftest import BLACKLISTED_WORD, bearer, make_user
 
@@ -157,6 +158,47 @@ def test_process_rejects_invalid_data(employer, ai, overrides) -> None:
     ai.process_offer.assert_not_awaited()
 
 
+def _days(days: float) -> str:
+    return (datetime.now(UTC) + timedelta(days=days)).isoformat()
+
+
+# Początek dzisiejszego dnia w strefie klienta (UTC+1); zawsze <= teraz.
+_POLISH_TZ = timezone(timedelta(hours=1))
+_TODAY_START = datetime.now(_POLISH_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"active_from": _TODAY_START.isoformat()},
+        {"active_from": _days(10)},
+        {"active_from": _days(60), "expires_at": _days(60 + OFFER_MAX_DURATION_DAYS - 1)},
+    ],
+)
+def test_process_accepts_active_from_from_today(employer, ai, overrides) -> None:
+    user, _ = employer
+
+    assert _process(user, **overrides).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"active_from": (_TODAY_START - timedelta(minutes=1)).isoformat()},
+        {"active_from": _days(-3)},
+        {"active_from": _days(OFFER_MAX_START_DELAY_DAYS + 1), "expires_at": _days(100)},
+        {"active_from": _days(10), "expires_at": _days(5)},
+        {"active_from": _days(10), "expires_at": _days(10 + OFFER_MAX_DURATION_DAYS + 1)},
+        {"active_from": "2030-01-01T12:00:00"},
+    ],
+)
+def test_process_rejects_invalid_active_from(employer, ai, overrides) -> None:
+    user, _ = employer
+
+    assert _process(user, **overrides).status_code == 422
+    ai.process_offer.assert_not_awaited()
+
+
 def test_process_remote_offer_without_city(employer, ai) -> None:
     user, _ = employer
 
@@ -244,10 +286,17 @@ async def test_save_confirms_in_ai_and_saves_active_offer(
     response = _save(user, offer_uuid)
 
     assert response.status_code == 200
-    ai.save_offer.assert_awaited_once_with(
-        company.id, offer_uuid, ["Backend"], ["Python", "SQL"], ["Docker"], "3-5"
-    )
     offer = session.add.call_args.args[0]
+    ai.save_offer.assert_awaited_once_with(
+        company.id,
+        offer_uuid,
+        ["Backend"],
+        ["Python", "SQL"],
+        ["Docker"],
+        "3-5",
+        offer.active_from,
+        offer.expires_at,
+    )
     assert isinstance(offer, JobOfferEntity)
     assert offer.id == offer_uuid
     assert offer.company_id == company.id
@@ -271,6 +320,34 @@ async def test_save_without_experience(employer, ai, fake_redis) -> None:
 
     assert _save(user, offer_uuid, experience=None).status_code == 200
     assert ai.save_offer.call_args.args[5] is None
+
+
+@pytest.mark.asyncio
+async def test_save_without_active_from_starts_now(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    await _put_draft(fake_redis, company.id, offer_uuid)
+    before = datetime.now(UTC)
+
+    response = _save(user, offer_uuid)
+
+    assert response.status_code == 200
+    offer = session.add.call_args.args[0]
+    assert before <= offer.active_from <= datetime.now(UTC)
+    assert datetime.fromisoformat(response.json()["active_from"]) == offer.active_from
+
+
+@pytest.mark.asyncio
+async def test_save_keeps_planned_active_from(employer, session, ai, fake_redis) -> None:
+    user, company = employer
+    offer_uuid = uuid4()
+    active_from = datetime.now(UTC) + timedelta(days=7)
+    await _put_draft(fake_redis, company.id, offer_uuid, active_from=active_from.isoformat())
+
+    assert _save(user, offer_uuid).status_code == 200
+    assert session.add.call_args.args[0].active_from == active_from
+    # Moduł AI dostaje ten sam okres publikacji.
+    assert ai.save_offer.call_args.args[6] == active_from
 
 
 def test_save_without_draft_returns_404(employer, session, ai) -> None:
@@ -481,3 +558,100 @@ def test_delete_offer_as_candidate_returns_403(session, ai) -> None:
 
     assert _delete_offer(user, uuid4()).status_code == 403
     ai.delete_offer.assert_not_awaited()
+
+
+# --- zamykanie ---
+
+
+def _saved_offer(company: CompanyEntity, **overrides) -> JobOfferEntity:
+    now = datetime.now(UTC)
+    fields = {
+        "id": uuid4(),
+        "company_id": company.id,
+        "title": "Python developer",
+        "description": "Opis",
+        "work_mode": "remote",
+        "city": None,
+        "contract_type": "b2b",
+        "salary_min": 1000,
+        "salary_max": 2000,
+        "salary_currency": "PLN",
+        "salary_period": "month",
+        "status": "active",
+        "active_from": now,
+        "expires_at": now + timedelta(days=30),
+        "created_at": now,
+    }
+    return JobOfferEntity(**(fields | overrides))
+
+
+def _with_offer(session: MagicMock, company: CompanyEntity, offer: JobOfferEntity | None) -> None:
+    """Pierwsze ``scalar`` zwraca firmę (``get_own_company``), drugie ofertę."""
+    session.scalar = AsyncMock(side_effect=[company, offer])
+
+
+def _close(user: UserEntity, offer_id: UUID):
+    return client.put(f"{URL}/close/{offer_id}", headers=bearer(user))
+
+
+def test_close_offer_closes_and_deactivates_in_ai(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+
+    response = _close(user, offer.id)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "closed"
+    assert offer.status == "closed"
+    ai.set_offer_inactive.assert_awaited_once_with(company.id, offer.id)
+    session.commit.assert_awaited_once()
+
+
+def test_close_offer_not_found_returns_404(employer, session, ai) -> None:
+    user, company = employer
+    _with_offer(session, company, None)
+
+    assert _close(user, uuid4()).status_code == 404
+    ai.set_offer_inactive.assert_not_awaited()
+
+
+def test_close_already_closed_offer_changes_nothing(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company, status="closed")
+    _with_offer(session, company, offer)
+
+    response = _close(user, offer.id)
+
+    assert response.status_code == 200
+    ai.set_offer_inactive.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+def test_close_offer_missing_in_ai_still_closes(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.set_offer_inactive.side_effect = AIServiceResponseError(404, "Offer not found!")
+
+    assert _close(user, offer.id).status_code == 200
+    session.commit.assert_awaited_once()
+
+
+def test_close_offer_when_ai_down_keeps_offer_open(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.set_offer_inactive.side_effect = AIServiceError("connection refused")
+
+    assert _close(user, offer.id).status_code == 503
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()
+
+
+def test_close_offer_as_candidate_returns_403(session, ai) -> None:
+    user = make_user(UserRole.CANDIDATE, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _close(user, uuid4()).status_code == 403
+    ai.set_offer_inactive.assert_not_awaited()

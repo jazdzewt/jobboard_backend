@@ -68,6 +68,7 @@ def fake_ai_module_client() -> Iterator[MagicMock]:
     ai_module_client.delete_all_cvs = AsyncMock()
     ai_module_client.process_offer = AsyncMock(return_value={})
     ai_module_client.save_offer = AsyncMock(return_value={"status": "Offer added to the queue!"})
+    ai_module_client.set_offer_inactive = AsyncMock()
     ai_module_client.delete_offer = AsyncMock()
     ai_module_client.delete_all_offers = AsyncMock()
     app.dependency_overrides[get_ai_module_client] = lambda: ai_module_client

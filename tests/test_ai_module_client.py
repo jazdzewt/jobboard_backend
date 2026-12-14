@@ -1,5 +1,6 @@
 """Testy klienta modułu AI na atrapie transportu ``httpx`` (bez działającego modułu AI)."""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
@@ -151,8 +152,11 @@ async def test_save_offer_sends_json() -> None:
         seen.append(request)
         return httpx.Response(200, json={"status": "Offer added to the queue!"})
 
+    active_from = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
+    expires_at = datetime(2027, 1, 20, 9, 0, tzinfo=UTC)
+
     await _client(handler).save_offer(
-        company_uuid, offer_uuid, ["Backend"], ["Python"], ["Docker"], None
+        company_uuid, offer_uuid, ["Backend"], ["Python"], ["Docker"], None, active_from, expires_at
     )
 
     assert seen[0].url.path == "/offers/save"
@@ -163,7 +167,25 @@ async def test_save_offer_sends_json() -> None:
         "skills_required": ["Python"],
         "skills_optional": ["Docker"],
         "experience": None,
+        "active_from": "2026-12-20T09:00:00+00:00",
+        "expires_at": "2027-01-20T09:00:00+00:00",
     }
+
+
+@pytest.mark.asyncio
+async def test_set_offer_inactive_sends_company_in_form() -> None:
+    company_uuid, offer_uuid = uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json="inactive")
+
+    await _client(handler).set_offer_inactive(company_uuid, offer_uuid)
+
+    assert seen[0].method == "PUT"
+    assert seen[0].url.path == f"/offers/set_inactive/{offer_uuid}"
+    assert str(company_uuid).encode() in seen[0].read()
 
 
 @pytest.mark.asyncio

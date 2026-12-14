@@ -27,8 +27,10 @@ OFFER_TITLE_MAX_LENGTH = 255
 OFFER_DESCRIPTION_MAX_LENGTH = 20000
 # Kolumny salary_min / salary_max to Numeric(12, 2), czyli najwyżej 10 cyfr przed przecinkiem.
 OFFER_SALARY_MAX = 10**10 - 1
-# Najdłuższy czas publikacji oferty, liczony od jej dodania.
+# Najdłuższy czas publikacji oferty, liczony od początku publikacji (active_from).
 OFFER_MAX_DURATION_DAYS = 90
+# Jak daleko w przód można zaplanować początek publikacji oferty (active_from).
+OFFER_MAX_START_DELAY_DAYS = 90
 # Ile czeka szkic oferty między /process a /save. Tyle samo co REDIS_DRAFT_TTL w module AI,
 # bo po tym czasie znika tam szkic i /save i tak by się nie udał.
 OFFER_DRAFT_TTL_SECONDS = 60 * 60

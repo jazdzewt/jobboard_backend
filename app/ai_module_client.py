@@ -9,6 +9,7 @@ zależność ``get_ai_module_client``.
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -168,11 +169,14 @@ class AIModuleClient:
         skills_required: list[str],
         skills_optional: list[str],
         experience: str | None,
+        active_from: datetime,
+        expires_at: datetime,
     ) -> dict[str, Any]:
         """Zatwierdza atrybuty szkicu oferty przez ``POST /offers/save``.
 
         Sukces oznacza przyjęcie do kolejki: oferta pojawia się w module AI chwilę
-        później jako aktywna i wtedy liczone są dopasowania.
+        później jako aktywna i wtedy liczone są dopasowania. Kandydaci widzą ją tam
+        (dopasowania, wyszukiwarka) tylko od ``active_from`` do ``expires_at``.
 
         Raises:
             AIServiceError: Gdy moduł AI jest niedostępny.
@@ -189,7 +193,23 @@ class AIModuleClient:
                 "skills_required": skills_required,
                 "skills_optional": skills_optional,
                 "experience": experience,
+                "active_from": active_from.isoformat(),
+                "expires_at": expires_at.isoformat(),
             },
+        )
+
+    async def set_offer_inactive(self, company_uuid: UUID, offer_uuid: UUID) -> None:
+        """Dezaktywuje ofertę w module AI (``PUT /offers/set_inactive/{offer_uuid}``).
+
+        Nieaktywna oferta znika z dopasowań i wyszukiwarki, a jej wyniki dopasowań
+        są usuwane po ``MATCH_RETENTION_DAYS`` dniach.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404).
+        """
+        await self._request(
+            "PUT", f"/offers/set_inactive/{offer_uuid}", data={"company_uuid": str(company_uuid)}
         )
 
     async def delete_offer(self, company_uuid: UUID, offer_uuid: UUID) -> None:

@@ -1,4 +1,4 @@
-"""Endpointy ofert pracy pracodawcy: przetworzenie treści przez moduł AI, zapis i usuwanie."""
+"""Endpointy ofert pracy pracodawcy: przetworzenie treści przez moduł AI, zapis, zamykanie i usuwanie."""
 
 from uuid import UUID
 
@@ -94,6 +94,29 @@ async def save_offer(
     company = await get_own_company(db, user)
 
     return await offer_service.save_offer(db, company, body, ai_module_client, redis)
+
+
+@router.put(
+    "/close/{offer_id}", response_model=JobOfferResponse, summary="Zamknięcie własnej oferty"
+)
+async def close_offer(
+    offer_id: UUID,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Zamyka ofertę przed ``expires_at``, np. gdy rekrutacja się skończyła.
+
+    Oferta dostaje status ``closed`` i znika z dopasowań i wyszukiwarki w module AI.
+    Aplikacje na nią zostają. Zamknięcie już zamkniętej oferty niczego nie zmienia.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
+            oferty w firmie, 502/503, gdy moduł AI nie działa (wtedy oferta zostaje otwarta).
+    """
+    company = await get_own_company(db, user)
+
+    return await offer_service.close_offer(db, company, offer_id, ai_module_client)
 
 
 @router.delete("/delete/{offer_id}", summary="Usunięcie własnej oferty")
