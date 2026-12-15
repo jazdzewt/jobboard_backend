@@ -53,6 +53,8 @@ from app.resources.constants import (
     LOGIN_RATE_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT,
     REGISTER_RATE_WINDOW_SECONDS,
+    RESEND_VERIFICATION_RATE_LIMIT,
+    RESEND_VERIFICATION_RATE_WINDOW_SECONDS,
     UPLOAD_RATE_LIMIT,
     UPLOAD_RATE_WINDOW_SECONDS,
     VIOLATION_WINDOW_SECONDS,
@@ -193,6 +195,13 @@ forgot_password_rate_limit = RateLimiter(
     scope="forgot_password",
     limit=FORGOT_PASSWORD_RATE_LIMIT,
     window_seconds=FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
+)
+
+# Ponowne wysłanie linku potwierdzającego e-mail.
+resend_verification_rate_limit = RateLimiter(
+    scope="resend_verification",
+    limit=RESEND_VERIFICATION_RATE_LIMIT,
+    window_seconds=RESEND_VERIFICATION_RATE_WINDOW_SECONDS,
 )
 
 # Usuwanie konta, wspólnie dla kandydata i pracodawcy.

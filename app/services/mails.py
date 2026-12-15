@@ -1,0 +1,61 @@
+"""Treść maili z linkami (argumenty ``MailClient.send``). Wysyła je outbox.
+
+Token jest w linku po ``#``, więc przeglądarka nie wysyła go do serwera frontendu i nie
+trafia do logów. Strona frontendu przekazuje go w ``POST`` do API; samo otwarcie linku
+nic nie zmienia, bo skanery poczty otwierają linki same.
+"""
+
+from html import escape
+
+from app.config import settings
+from app.models.domain import UserEntity
+from app.resources.constants import EMAIL_VERIFICATION_TOKEN_HOURS, PASSWORD_RESET_TOKEN_MINUTES
+from app.security.tokens import create_email_verification_token, create_password_reset_token
+
+
+def _link_mail(
+    user: UserEntity, *, subject: str, intro: str, action: str, page: str, token: str, notes: str
+) -> dict[str, str]:
+    link = f"{settings.frontend_url.rstrip('/')}/{page}#token={token}"
+    return {
+        "to": user.email,
+        "subject": subject,
+        "text": f"{intro}\n\n{action}: {link}\n\n{notes}\n",
+        "html": (
+            f"<p>{escape(intro)}</p>"
+            f'<p><a href="{escape(link)}">{escape(action)}</a></p>'
+            f"<p>{escape(notes)}</p>"
+        ),
+    }
+
+
+def password_reset_mail(user: UserEntity) -> dict[str, str]:
+    """Mail z jednorazowym linkiem do ustawienia nowego hasła."""
+    return _link_mail(
+        user,
+        subject="Ustaw nowe hasło w JobBoard",
+        intro="Otrzymaliśmy prośbę o ustawienie nowego hasła do Twojego konta w JobBoard.",
+        action="Ustaw nowe hasło",
+        page="reset-password",
+        token=create_password_reset_token(user.id, user.token_version),
+        notes=(
+            f"Link jest ważny {PASSWORD_RESET_TOKEN_MINUTES} minut i działa tylko raz. "
+            "Jeśli to nie Ty, zignoruj tę wiadomość. Hasło się nie zmieni."
+        ),
+    )
+
+
+def email_verification_mail(user: UserEntity) -> dict[str, str]:
+    """Mail z linkiem potwierdzającym adres podany przy rejestracji."""
+    return _link_mail(
+        user,
+        subject="Potwierdź adres e-mail w JobBoard",
+        intro="Na ten adres założono konto w JobBoard.",
+        action="Potwierdź adres e-mail",
+        page="verify-email",
+        token=create_email_verification_token(user.id, user.email),
+        notes=(
+            f"Link jest ważny {EMAIL_VERIFICATION_TOKEN_HOURS} godziny. "
+            "Jeśli to nie Ty, zignoruj tę wiadomość i nie klikaj w link."
+        ),
+    )

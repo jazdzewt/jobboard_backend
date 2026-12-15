@@ -4,38 +4,50 @@ Każda zmiana hasła zwiększa ``users.token_version``, co unieważnia wszystkie
 wcześniej tokeny dostępu i linki do resetu (zob. ``app.security.tokens``).
 """
 
-from html import escape
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.models.domain import OutboxKind, UserEntity
-from app.resources.constants import PASSWORD_RESET_TOKEN_MINUTES
 from app.security.passwords import hash_password
-from app.security.tokens import create_password_reset_token, decode_password_reset_token
+from app.security.tokens import decode_password_reset_token
 from app.services.accounts import ensure_password
 from app.services.outbox import enqueue
 
 
 async def _set_password(
-    db: AsyncSession, user_id: UUID, token_version: int, new_password: str
+    db: AsyncSession,
+    user_id: UUID,
+    token_version: int,
+    new_password: str,
+    *,
+    verify_email: bool = False,
 ) -> int | None:
     """Zapisuje nowe hasło, o ile wersja tokenów się nie zmieniła.
 
     Warunek na wersję jest w samym ``UPDATE``, więc z dwóch równoległych żądań z tym
     samym linkiem uda się tylko jedno.
 
+    Args:
+        verify_email: Czy przy okazji potwierdzić adres e-mail.
+
     Returns:
         Nowa wersja tokenów albo ``None``, gdy konta nie ma lub wersja jest już inna.
     """
-    password_hash = await hash_password(new_password)
+    values: dict[str, Any] = {
+        "password_hash": await hash_password(new_password),
+        "token_version": UserEntity.token_version + 1,
+    }
+    if verify_email:
+        values["email_verified_at"] = func.coalesce(UserEntity.email_verified_at, func.now())
+
     new_version = await db.scalar(
         update(UserEntity)
         .where(UserEntity.id == user_id, UserEntity.token_version == token_version)
-        .values(password_hash=password_hash, token_version=UserEntity.token_version + 1)
+        .values(values)
         .returning(UserEntity.token_version)
         .execution_options(synchronize_session=False)
     )
@@ -85,29 +97,11 @@ async def reset_password(db: AsyncSession, token: str, new_password: str) -> Non
         HTTPException: 400, gdy link jest niepoprawny, wygasł albo był już użyty.
     """
     data = decode_password_reset_token(token)
-    if data is None or (await _set_password(db, data.user_id, data.version, new_password) is None):
+    new_version = None
+    if data is not None:
+        # Link przyszedł na adres konta, więc jego użycie potwierdza też ten adres.
+        new_version = await _set_password(
+            db, data.user_id, data.version, new_password, verify_email=True
+        )
+    if new_version is None:
         raise HTTPException(400, "Password reset link is invalid or has expired!")
-
-
-def password_reset_mail(user: UserEntity) -> dict[str, str]:
-    """Wiadomość z jednorazowym linkiem do resetu (argumenty ``MailClient.send``).
-
-    Token jest po ``#``, więc przeglądarka nie wysyła go do serwera frontendu i nie
-    trafia do logów. Strona frontendu przekazuje go w ``POST /api/auth/reset-password``;
-    samo otwarcie linku nic nie zmienia, bo skanery poczty otwierają linki same.
-    """
-    token = create_password_reset_token(user.id, user.token_version)
-    link = f"{settings.frontend_url.rstrip('/')}/reset-password#token={token}"
-    intro = "Otrzymaliśmy prośbę o ustawienie nowego hasła do Twojego konta w JobBoard."
-    validity = f"Link jest ważny {PASSWORD_RESET_TOKEN_MINUTES} minut i działa tylko raz."
-    ignore = "Jeśli to nie Ty, zignoruj tę wiadomość. Hasło się nie zmieni."
-    return {
-        "to": user.email,
-        "subject": "Ustaw nowe hasło w JobBoard",
-        "text": f"{intro}\n\nUstaw nowe hasło: {link}\n\n{validity}\n\n{ignore}\n",
-        "html": (
-            f"<p>{intro}</p>"
-            f'<p><a href="{escape(link)}">Ustaw nowe hasło</a></p>'
-            f"<p>{validity}</p><p>{ignore}</p>"
-        ),
-    }

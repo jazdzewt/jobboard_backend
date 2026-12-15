@@ -30,6 +30,7 @@ from app.models.domain import (
     UserEntity,
 )
 from app.resources.constants import (
+    EMAIL_VERIFICATION_TOKEN_HOURS,
     OUTBOX_ALERT_ATTEMPTS,
     OUTBOX_POLL_SECONDS,
     OUTBOX_RETRY_BASE_SECONDS,
@@ -39,7 +40,7 @@ from app.resources.constants import (
 )
 from app.services.cvs import cv_storage_path, cv_storage_prefix
 from app.services.employer_offers import offer_details
-from app.services.passwords import password_reset_mail
+from app.services.mails import email_verification_mail, password_reset_mail
 
 logger = logging.getLogger(__name__)
 
@@ -157,22 +158,44 @@ async def _sync_candidate(db: AsyncSession, targets: OutboxTargets, entry: Outbo
         await targets.storage.delete_prefix(cv_storage_prefix(entry.entity_id))
 
 
-async def _send_password_reset(
-    db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
+async def _send_mail(
+    targets: OutboxTargets, entry: OutboxEntity, message: dict[str, str], max_age: timedelta
 ) -> None:
-    """Wysyła link do resetu hasła, z tokenem utworzonym dopiero teraz.
+    """Wysyła mail, chyba że wpis czeka już dłużej niż ``max_age``.
 
     Po długiej awarii poczty albo stałym odrzucaniu adresu rezygnuje: mail, na który
     nikt już nie czeka, tylko by niepokoił.
     """
-    user = await db.get(UserEntity, entry.entity_id)
-    if user is None or user.is_blocked:
-        return
-    if datetime.now(UTC) - entry.created_at > timedelta(minutes=PASSWORD_RESET_TOKEN_MINUTES):
-        logger.error("Password reset mail for user %s not sent: %s", user.id, entry.last_error)
+    if datetime.now(UTC) - entry.created_at > max_age:
+        logger.error(
+            "Mail %s for user %s not sent: %s", entry.kind, entry.entity_id, entry.last_error
+        )
         return
     async with _send_timeout():
-        await targets.mail.send(**password_reset_mail(user))
+        await targets.mail.send(**message)
+
+
+# W obu mailach token powstaje dopiero przy wysyłce, więc nie leży nigdzie w bazie.
+
+
+async def _send_password_reset(
+    db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
+) -> None:
+    """Wysyła link do resetu hasła."""
+    user = await db.get(UserEntity, entry.entity_id)
+    if user is not None and not user.is_blocked:
+        max_age = timedelta(minutes=PASSWORD_RESET_TOKEN_MINUTES)
+        await _send_mail(targets, entry, password_reset_mail(user), max_age)
+
+
+async def _send_email_verification(
+    db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
+) -> None:
+    """Wysyła link potwierdzający e-mail, jeśli adres nie jest jeszcze potwierdzony."""
+    user = await db.get(UserEntity, entry.entity_id)
+    if user is not None and not user.is_blocked and user.email_verified_at is None:
+        max_age = timedelta(hours=EMAIL_VERIFICATION_TOKEN_HOURS)
+        await _send_mail(targets, entry, email_verification_mail(user), max_age)
 
 
 _HANDLERS: dict[
@@ -184,7 +207,9 @@ _HANDLERS: dict[
     OutboxKind.COMPANY: _sync_company,
     OutboxKind.CANDIDATE: _sync_candidate,
     OutboxKind.PASSWORD_RESET_EMAIL: _send_password_reset,
+    OutboxKind.EMAIL_VERIFICATION: _send_email_verification,
 }
+_MAIL_KINDS = (OutboxKind.PASSWORD_RESET_EMAIL, OutboxKind.EMAIL_VERIFICATION)
 
 
 def _schedule_retry(entry: OutboxEntity, error: Exception) -> None:
@@ -228,7 +253,7 @@ async def process_next(targets: OutboxTargets) -> bool:
             .where(OutboxEntity.available_at <= datetime.now(UTC))
             # Maile pierwsze: użytkownik na nie czeka, a zawieszony moduł AI potrafi
             # zająć pętlę na minutę przy każdym wpisie.
-            .order_by(OutboxEntity.kind != OutboxKind.PASSWORD_RESET_EMAIL, OutboxEntity.id)
+            .order_by(OutboxEntity.kind.not_in(_MAIL_KINDS), OutboxEntity.id)
             .limit(1)
         )
         if entry is None:

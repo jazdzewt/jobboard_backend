@@ -33,6 +33,7 @@ from app.validators.base import InputValidator
 router = APIRouter()
 
 _employer = require_role(UserRole.EMPLOYER)
+_verified_employer = require_role(UserRole.EMPLOYER, verified_email=True)
 
 
 @router.post(
@@ -43,7 +44,7 @@ _employer = require_role(UserRole.EMPLOYER)
 )
 async def process_offer(
     body: JobOfferCreateRequest,
-    user: UserEntity = Depends(_employer),
+    user: UserEntity = Depends(_verified_employer),
     db: AsyncSession = Depends(get_db),
     ai_module_client: AIModuleClient = Depends(get_ai_module_client),
     redis: Redis = Depends(get_redis),
@@ -56,7 +57,8 @@ async def process_offer(
     z otrzymanym ``offer_uuid`` w ciągu godziny. Do tego czasu oferta nie jest zapisana.
 
     Raises:
-        HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy,
+        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail),
+            404, gdy pracodawca nie ma firmy,
             422 przy niepoprawnych danych (np. ``salary_min > salary_max``, brak miasta
             w ofercie niezdalnej, ``expires_at`` w przeszłości), słowie z blacklisty
             albo treści odrzuconej przez moduł AI, 429 po przekroczeniu limitu,
@@ -78,7 +80,7 @@ async def process_offer(
 )
 async def save_offer(
     body: OfferSaveRequest,
-    user: UserEntity = Depends(_employer),
+    user: UserEntity = Depends(_verified_employer),
     db: AsyncSession = Depends(get_db),
     ai_module_client: AIModuleClient = Depends(get_ai_module_client),
     redis: Redis = Depends(get_redis),
@@ -89,7 +91,8 @@ async def save_offer(
     kandydatów pojawiają się chwilę później.
 
     Raises:
-        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo szkicu
+        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail),
+            404, gdy brak firmy albo szkicu
             (lub wygasł), 409, gdy ta oferta jest już zapisana, 422 przy niepoprawnych
             atrybutach albo gdy ``expires_at`` ze szkicu już minęło, 429 po przekroczeniu
             limitu żądań do modułu AI, 502/503, gdy moduł AI albo Redis nie działa.

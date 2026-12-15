@@ -90,6 +90,7 @@ class OutboxKind(StrEnum):
     COMPANY = "company"
     CANDIDATE = "candidate"
     PASSWORD_RESET_EMAIL = "password_reset_email"
+    EMAIL_VERIFICATION = "email_verification"
 
 
 def _enum_column(enum_cls: type[StrEnum], name: str) -> Enum:
@@ -123,6 +124,10 @@ class UserEntity(Base):
         Integer, nullable=False, default=0, server_default=text("0")
     )
     role: Mapped[UserRole] = mapped_column(_enum_column(UserRole, "user_role"), nullable=False)
+    # ``None``: adres niepotwierdzony linkiem z maila.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_blocked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )

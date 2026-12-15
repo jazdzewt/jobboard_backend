@@ -130,6 +130,8 @@ class UserResponse(BaseModel):
     id: UUID
     email: str
     role: UserRole
+    # ``None``: trzeba potwierdzić adres linkiem z maila, żeby dodawać CV i oferty.
+    email_verified_at: datetime | None
     created_at: datetime
 
 
@@ -166,6 +168,12 @@ class ResetPasswordRequest(BaseModel):
 
     token: Annotated[str, Field(max_length=1000)]
     new_password: Password
+
+
+class VerifyEmailRequest(BaseModel):
+    """Token z linku potwierdzającego e-mail."""
+
+    token: Annotated[str, Field(max_length=2000)]
 
 
 class DeleteAccountRequest(BaseModel):

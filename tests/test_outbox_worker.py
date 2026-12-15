@@ -283,6 +283,28 @@ async def test_no_password_reset_mail_for_deleted_or_blocked_user(db, targets, u
     db.delete.assert_awaited_once_with(entry)
 
 
+# --- mail potwierdzający e-mail ---
+
+
+async def test_verification_mail_is_sent(db, targets) -> None:
+    user = make_user(UserRole.CANDIDATE, "hash", email_verified_at=None)
+    entry = _queue(db, OutboxKind.EMAIL_VERIFICATION, user)
+
+    await process_next(targets)
+
+    assert "/verify-email#token=" in targets.mail.send.await_args.kwargs["text"]
+    db.delete.assert_awaited_once_with(entry)
+
+
+async def test_no_verification_mail_for_verified_user(db, targets) -> None:
+    entry = _queue(db, OutboxKind.EMAIL_VERIFICATION, make_user(UserRole.CANDIDATE, "hash"))
+
+    await process_next(targets)
+
+    targets.mail.send.assert_not_awaited()
+    db.delete.assert_awaited_once_with(entry)
+
+
 # --- ponawianie ---
 
 

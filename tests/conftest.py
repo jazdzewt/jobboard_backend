@@ -149,6 +149,7 @@ def make_user(role: UserRole, password_hash: str, **overrides) -> UserEntity:
         "role": role,
         "is_blocked": False,
         "token_version": 0,
+        "email_verified_at": datetime.now(UTC),
         "created_at": datetime.now(UTC),
     }
     return UserEntity(**(fields | overrides))

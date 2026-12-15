@@ -1,4 +1,4 @@
-"""Logowanie, hasła i dane zalogowanego użytkownika."""
+"""Logowanie, hasła, potwierdzanie e-maila i dane zalogowanego użytkownika."""
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -14,14 +14,17 @@ from app.models.schemas import (
     ResetPasswordRequest,
     TokenResponse,
     UserResponse,
+    VerifyEmailRequest,
 )
 from app.security.passwords import verify_and_update_password
 from app.security.rate_limit import (
     change_password_rate_limit,
     forgot_password_rate_limit,
     login_rate_limit,
+    resend_verification_rate_limit,
 )
 from app.security.tokens import create_access_token
+from app.services import email_verification as verification_service
 from app.services import passwords as password_service
 
 router = APIRouter()
@@ -129,6 +132,8 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
 async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
     """Ustawia nowe hasło i wylogowuje użytkownika ze wszystkich urządzeń.
 
+    Przy okazji potwierdza adres e-mail, bo link przyszedł właśnie na niego.
+
     ``token`` to część linku z maila po ``#token=``. Potem trzeba się zalogować.
 
     Raises:
@@ -137,3 +142,35 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
     """
     await password_service.reset_password(db, body.token, body.new_password)
     return "Password successfully changed!"
+
+
+@router.post("/verify-email", summary="Potwierdzenie adresu e-mail linkiem z maila")
+async def verify_email(body: VerifyEmailRequest, db: AsyncSession = Depends(get_db)):
+    """Potwierdza adres e-mail; logowanie nie jest potrzebne.
+
+    ``token`` to część linku z maila po ``#token=``. Ponowne użycie niczego nie psuje.
+
+    Raises:
+        HTTPException: 400, gdy link jest niepoprawny, wygasł albo dotyczy innego adresu.
+    """
+    await verification_service.verify_email(db, body.token)
+    return "Email address successfully verified!"
+
+
+@router.post(
+    "/resend-verification",
+    status_code=202,
+    dependencies=[Depends(resend_verification_rate_limit)],
+    summary="Ponowne wysłanie linku potwierdzającego e-mail",
+)
+async def resend_verification(
+    user: UserEntity = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    """Wysyła w tle nowy link na adres zalogowanego użytkownika.
+
+    Raises:
+        HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403, gdy konto jest
+            zablokowane, 409, gdy adres jest już potwierdzony, 429 po przekroczeniu limitu.
+    """
+    await verification_service.resend_verification(db, user)
+    return "Verification link has been sent!"

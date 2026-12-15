@@ -20,7 +20,7 @@ from app.security.tokens import (
     decode_access_token,
     decode_password_reset_token,
 )
-from app.services.passwords import password_reset_mail
+from app.services.mails import password_reset_mail
 from tests.conftest import bearer, make_user, queued
 
 client = TestClient(app)
@@ -163,6 +163,8 @@ def test_reset_mail_contains_working_link(monkeypatch) -> None:
 def test_reset_password_saves_new_hash(session, user) -> None:
     assert _reset(create_password_reset_token(user.id, 3)).status_code == 200
     _assert_password_update(session, user.id, 3)
+    # Link przyszedł na adres konta, więc adres jest przy okazji potwierdzany.
+    assert "email_verified_at=coalesce(" in str(session.scalar.call_args.args[0])
     session.commit.assert_awaited_once()
 
 

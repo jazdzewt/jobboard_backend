@@ -28,7 +28,7 @@ def test_register_candidate_creates_account_and_profile(session) -> None:
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"id", "email", "role", "created_at"}
+    assert set(body) == {"id", "email", "role", "email_verified_at", "created_at"}
     assert body["email"] == "jan.kowalski@example.com"
     assert body["role"] == "candidate"
 

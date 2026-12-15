@@ -3,25 +3,19 @@ DO ZROBIENIA
 
 1. Potwierdzanie adresu e-mail (wszyscy użytkownicy)
 ----------------------------------------------------
-Cel: upewnić się, że użytkownik ma dostęp do skrzynki podanej przy rejestracji.
+Zrobione (app/services/email_verification.py): rejestracja zleca mail z linkiem ważnym
+24 h, POST /api/auth/verify-email potwierdza adres, POST /api/auth/resend-verification
+wysyła link ponownie (po zalogowaniu, 5 / godzinę). Reset hasła też potwierdza adres.
+Niepotwierdzony użytkownik może się logować i edytować profil, ale nie może dodać CV
+ani oferty: require_role(..., verified_email=True) w app/dependencies.py.
 
-- Model: dodać users.email_verified_at (DateTime, nullable).
-  NULL = adres niepotwierdzony.
-- Ustalić, czego nie może robić niepotwierdzony użytkownik
-  (np. publikować ofert, aplikować).
-- Token: podpisany (itsdangerous albo JWT, który i tak będzie przy logowaniu),
-  zawiera user_id, e-mail i czas wygaśnięcia (np. 24 h).
-  Bez osobnej tabeli; ponowne kliknięcie niczego nie psuje.
-  W tokenie e-mail, żeby po zmianie adresu stary link przestał działać.
-- Endpointy:
-  - POST /api/auth/verify-email          (body: token)
-  - POST /api/auth/resend-verification
-- Link w mailu prowadzi na stronę frontendu, która dopiero wysyła POST.
-  NIE potwierdzać przez sam GET: skanery poczty (Outlook, Gmail, antywirusy)
-  otwierają linki automatycznie i potwierdzałyby konta za użytkownika.
-- Wysyłka maili jest gotowa (przy resecie hasła, pkt 7): app/clients/mail.py, Mailpit
-  lokalnie, wysyłka przez outbox. Wystarczy nowy rodzaj wpisu i nowe aud tokenu
-  (nowy rodzaj wpisu = zmiana CHECK w bazie, jak w docs/migracje/001_reset_hasla.sql).
+Zostało:
+- Strona frontendu /verify-email: czyta token z adresu (po #token=) i wysyła go
+  w POST /api/auth/verify-email. Potwierdzać przyciskiem, a nie od razu po otwarciu
+  strony: skanery poczty otwierają linki i część z nich wykonuje też JavaScript.
+- Aplikowanie na oferty (gdy powstanie): też wymagać verified_email=True.
+- Konta nigdy niepotwierdzone zostają w bazie i zajmują e-mail (właściciel adresu może
+  przejąć konto resetem hasła). Ewentualnie usuwać je po np. 30 dniach.
 
 
 2. NIP pracodawcy wymagany i weryfikowany w rejestrze
@@ -66,7 +60,7 @@ Możliwości (od najprostszej):
 - Ręczna akceptacja pracodawcy przez admina (najpewniejsza, wymaga pracy człowieka).
 
 Proponowane połączenie:
-- potwierdzenie e-maila linkiem (pkt 1) dla wszystkich,
+- potwierdzenie e-maila linkiem (pkt 1, zrobione) dla wszystkich,
 - dla pracodawców: istniejący NIP z REGON (pkt 2)
   + ręczna akceptacja admina przed pierwszą publikacją oferty,
 - zgodność domeny jako podpowiedź dla admina.
@@ -99,7 +93,8 @@ INCR + EXPIRE NX, IP jako HMAC). Gdy Redis nie działa: żądania przechodzą be
 - całe API poza /api/health: 100 / minutę
 - rejestracja (kandydat i pracodawca wspólnie): 10 / godzinę
 - logowanie: 20 / 15 min
-- zmiana hasła: 5 / 15 min, prośba o reset hasła: 5 / godzinę
+- zmiana hasła: 5 / 15 min, prośba o reset hasła: 5 / godzinę,
+  ponowne wysłanie linku potwierdzającego e-mail: 5 / godzinę
 - usuwanie konta: 5 / 15 min
 - wgrywanie logo: 20 / godzinę
 - moduł AI (/process, /save i edycja atrybutów, CV i oferty wspólnie): 60 / godzinę
@@ -154,8 +149,6 @@ przez outbox. Każda zmiana hasła zwiększa users.token_version i unieważnia s
   zwiększający users.token_version; z jednego: refresh tokeny (pkt 5).
 - Zakładanie pierwszego admina: skrypt app/cli.py create-admin (hasło przez getpass);
   kolejni admini: POST /api/admin/accounts z require_role(UserRole.ADMIN).
-- Gdy dojdzie potwierdzanie e-maila (pkt 1): zdecydować, czy niepotwierdzony
-  użytkownik może się logować.
 
 
 8. Usuwanie konta: dalsze kroki

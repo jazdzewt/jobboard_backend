@@ -1,12 +1,15 @@
 """Wspólna logika zakładania i usuwania kont."""
 
+from uuid import uuid4
+
 from fastapi import HTTPException
 from sqlalchemy import delete, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.domain import UserEntity, UserRole
+from app.models.domain import OutboxKind, UserEntity, UserRole
 from app.security.passwords import hash_password, verify_and_update_password
+from app.services.outbox import enqueue
 
 
 async def build_user(db: AsyncSession, email: str, password: str, role: UserRole) -> UserEntity:
@@ -20,11 +23,16 @@ async def build_user(db: AsyncSession, email: str, password: str, role: UserRole
     if await db.scalar(select(exists().where(UserEntity.email == email))):
         raise HTTPException(409, "Account with this email already exists!")
 
-    return UserEntity(email=email, password_hash=await hash_password(password), role=role)
+    # Id od razu, a nie przy zapisie: potrzebuje go wpis w outboxie (``commit_new_account``).
+    return UserEntity(
+        id=uuid4(), email=email, password_hash=await hash_password(password), role=role
+    )
 
 
-async def commit_new_account(db: AsyncSession, *entities: object) -> None:
-    """Zapisuje nowe konto wraz z powiązanymi obiektami w jednej transakcji.
+async def commit_new_account(db: AsyncSession, user: UserEntity, *related: object) -> None:
+    """Zapisuje nowe konto, powiązane obiekty i zlecenie maila potwierdzającego adres.
+
+    Wszystko w jednej transakcji, więc mail wyjdzie tylko dla założonego konta.
 
     Unikalność e-maila sprawdza ``build_user``, ale dwa równoległe żądania mogą
     przejść to sprawdzenie naraz; wtedy drugie zatrzyma się na ograniczeniu
@@ -33,7 +41,9 @@ async def commit_new_account(db: AsyncSession, *entities: object) -> None:
     Raises:
         HTTPException: 409, gdy w międzyczasie powstało konto o tym samym e-mailu.
     """
+    entities = (user, *related)
     db.add_all(entities)
+    enqueue(db, OutboxKind.EMAIL_VERIFICATION, user.id, user.id)
     try:
         await db.commit()
     except IntegrityError:

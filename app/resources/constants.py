@@ -105,6 +105,8 @@ OUTBOX_CV_DRAFT_FILE_DELAY_SECONDS = 2 * CV_DRAFT_TTL_SECONDS
 ACCESS_TOKEN_MINUTES = 60
 # Ważność linku do resetu hasła. Tyle też outbox próbuje wysłać maila z linkiem.
 PASSWORD_RESET_TOKEN_MINUTES = 30
+# Ważność linku potwierdzającego e-mail; tak samo długo outbox próbuje go wysłać.
+EMAIL_VERIFICATION_TOKEN_HOURS = 24
 
 # --- Limity żądań z jednego IP (zob. app.security.rate_limit) ---
 
@@ -130,6 +132,10 @@ CHANGE_PASSWORD_RATE_WINDOW_SECONDS = 15 * 60
 # zasypywaniem cudzej skrzynki.
 FORGOT_PASSWORD_RATE_LIMIT = 5
 FORGOT_PASSWORD_RATE_WINDOW_SECONDS = 60 * 60
+
+# Ponowne wysłanie linku potwierdzającego e-mail.
+RESEND_VERIFICATION_RATE_LIMIT = 5
+RESEND_VERIFICATION_RATE_WINDOW_SECONDS = 60 * 60
 
 # Usuwanie konta (potwierdzane hasłem, więc limit utrudnia jego zgadywanie).
 DELETE_ACCOUNT_RATE_LIMIT = 5

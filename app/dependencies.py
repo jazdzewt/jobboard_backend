@@ -73,18 +73,26 @@ async def get_current_user(
     return user
 
 
-def require_role(*roles: UserRole) -> Callable[..., Awaitable[UserEntity]]:
+def require_role(
+    *roles: UserRole, verified_email: bool = False
+) -> Callable[..., Awaitable[UserEntity]]:
     """Zależność wpuszczająca tylko użytkowników z jedną z podanych ról.
 
     Przykład: ``user: UserEntity = Depends(require_role(UserRole.ADMIN))``.
 
+    Args:
+        verified_email: Czy wymagać też potwierdzonego adresu e-mail.
+
     Raises:
-        HTTPException: 401 jak w ``get_current_user``, 403 przy innej roli.
+        HTTPException: 401 jak w ``get_current_user``, 403 przy innej roli albo
+            niepotwierdzonym adresie.
     """
 
     async def dependency(user: UserEntity = Depends(get_current_user)) -> UserEntity:
         if user.role not in roles:
             raise HTTPException(403, "Insufficient permissions!")
+        if verified_email and user.email_verified_at is None:
+            raise HTTPException(403, "Email address is not verified!")
         return user
 
     return dependency

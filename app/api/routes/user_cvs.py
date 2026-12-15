@@ -25,6 +25,7 @@ from app.services import cvs as cv_service
 router = APIRouter()
 
 _candidate = require_role(UserRole.CANDIDATE)
+_verified_candidate = require_role(UserRole.CANDIDATE, verified_email=True)
 
 
 @router.post(
@@ -38,7 +39,7 @@ async def process_cv(
     consent: bool = Form(
         description="Zgoda na przetwarzanie danych z CV (art. 22¹a Kodeksu pracy)."
     ),
-    user: UserEntity = Depends(_candidate),
+    user: UserEntity = Depends(_verified_candidate),
     db: AsyncSession = Depends(get_db),
     ai_module_client: AIModuleClient = Depends(get_ai_module_client),
     storage: Storage = Depends(get_storage),
@@ -51,7 +52,8 @@ async def process_cv(
     w ciągu godziny. Do tego czasu CV nie jest zapisane.
 
     Raises:
-        HTTPException: 401/403 jak w ``require_role``, 413 przy za dużym pliku,
+        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail),
+            413 przy za dużym pliku,
             415, gdy to nie PDF, 422 bez zgody, przy pustym pliku, wykrytym
             zagrożeniu albo niedozwolonej treści, 429 po przekroczeniu limitu
             żądań do modułu AI, 502/503, gdy moduł AI, antywirus, magazyn albo Redis
@@ -76,7 +78,7 @@ async def process_cv(
 )
 async def save_cv(
     body: CVSaveRequest,
-    user: UserEntity = Depends(_candidate),
+    user: UserEntity = Depends(_verified_candidate),
     db: AsyncSession = Depends(get_db),
     ai_module_client: AIModuleClient = Depends(get_ai_module_client),
     redis: Redis = Depends(get_redis),
@@ -87,7 +89,8 @@ async def save_cv(
     Moduł AI zapisuje CV w tle, więc dopasowania do ofert pojawiają się chwilę później.
 
     Raises:
-        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak szkicu lub wygasł,
+        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail),
+            404, gdy brak szkicu lub wygasł,
             409, gdy to CV jest już zapisane, 422 przy niepoprawnych atrybutach,
             429 po przekroczeniu limitu żądań do modułu AI, 502/503, gdy moduł AI albo Redis nie działa.
     """
