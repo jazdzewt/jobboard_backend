@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +63,20 @@ async def ensure_password(user: UserEntity, password: str) -> None:
     valid, _ = await verify_and_update_password(password, user.password_hash)
     if not valid:
         raise HTTPException(403, "Invalid password!")
+
+
+async def revoke_tokens(db: AsyncSession, user: UserEntity) -> None:
+    """Unieważnia wszystkie tokeny dostępu użytkownika i niewykorzystane linki do resetu hasła.
+
+    Wersja rośnie w samym ``UPDATE``, więc równoległa zmiana hasła nie zostanie nadpisana.
+    """
+    await db.execute(
+        update(UserEntity)
+        .where(UserEntity.id == user.id)
+        .values(token_version=UserEntity.token_version + 1)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
 
 
 async def delete_user(db: AsyncSession, user: UserEntity) -> None:

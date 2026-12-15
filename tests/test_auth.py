@@ -215,6 +215,31 @@ def test_me_for_blocked_account_returns_403(session) -> None:
     assert response.status_code == 403
 
 
+# --- wylogowanie ---
+
+
+def test_logout_all_invalidates_tokens(session) -> None:
+    user = _user()
+    session.get = AsyncMock(return_value=user)
+    headers = _bearer(create_access_token(user.id, 0))
+
+    assert client.post("/api/auth/logout-all", headers=headers).status_code == 200
+
+    statement = session.execute.call_args.args[0]
+    assert "token_version=(users.token_version + " in str(statement)
+    assert user.id in statement.compile().params.values()
+    session.commit.assert_awaited_once()
+
+    # Stan po UPDATE w bazie: ten sam token już nie działa.
+    user.token_version = 1
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
+def test_logout_all_without_token_returns_401(session) -> None:
+    assert client.post("/api/auth/logout-all").status_code == 401
+    session.execute.assert_not_awaited()
+
+
 # --- require_role ---
 
 

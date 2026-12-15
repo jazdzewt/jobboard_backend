@@ -57,12 +57,13 @@ Możliwości (od najprostszej):
   onet.pl, o2.pl, interia.pl, ...). Uwaga: odetnie małe firmy używające Gmaila.
 - Porównanie domeny e-maila ze stroną www / e-mailem z raportu GUS REGON.
   Te pola są często puste, więc tylko jako podpowiedź, nie twarda blokada.
-- Ręczna akceptacja pracodawcy przez admina (najpewniejsza, wymaga pracy człowieka).
+- Ręczna akceptacja pracodawcy przez admina (najpewniejsza, wymaga pracy człowieka):
+  do zrobienia, opis w pkt 12.
 
 Proponowane połączenie:
 - potwierdzenie e-maila linkiem (pkt 1, zrobione) dla wszystkich,
 - dla pracodawców: istniejący NIP z REGON (pkt 2)
-  + ręczna akceptacja admina przed pierwszą publikacją oferty,
+  + ręczna akceptacja konta przez admina (pkt 12),
 - zgodność domeny jako podpowiedź dla admina.
 
 
@@ -145,8 +146,9 @@ przez outbox. Każda zmiana hasła zwiększa users.token_version i unieważnia s
 - Produkcja: własna domena z SPF i DKIM, dostawca poczty w MAIL_* (Mailpit tylko lokalnie).
 - /forgot-password ma limit tylko na IP (5 / godzinę), więc z wielu adresów IP da się
   zasypać czyjąś skrzynkę linkami.
-- "Wylogowanie" nie unieważnia tokenu. Wylogowanie ze wszystkich urządzeń: endpoint
-  zwiększający users.token_version; z jednego: refresh tokeny (pkt 5).
+- Wylogowanie ze wszystkich urządzeń: zrobione, POST /api/auth/logout-all (zwiększa
+  users.token_version). Wylogowanie jednego urządzenia nie unieważnia tokenu: frontend
+  go tylko usuwa, a skopiowany działa do wygaśnięcia. Rozwiązanie: refresh tokeny (pkt 5).
 - Zakładanie pierwszego admina: skrypt app/cli.py create-admin (hasło przez getpass);
   kolejni admini: POST /api/admin/accounts z require_role(UserRole.ADMIN).
 
@@ -221,3 +223,37 @@ Zostało:
   (SELECT * FROM outbox WHERE attempts >= 10), ewentualnie w /api/health.
 - Moduł AI nie sprawdza, kto go wywołuje (pkt 9), w tym PUT /offers/details
   i /offers/period.
+
+
+12. Zatwierdzanie kont pracodawców przez admina
+-----------------------------------------------
+Cel: konto pracodawcy staje się aktywne dopiero, gdy zatwierdzi je admin.
+
+Najpierw potrzebne: konto admina (pkt 7, app/cli.py create-admin) i router admin.py
+z require_role(UserRole.ADMIN). Dziś nie ma ani jednego, ani drugiego.
+
+- Model (companies, bo zatwierdzana jest firma): approval_status
+  (pending / approved / rejected, domyślnie pending), approval_decided_at,
+  approval_decided_by (id admina), rejection_reason (NULL).
+  Nie używać users.is_blocked: blokada to co innego i uniemożliwia logowanie.
+- Migracja w docs/migracje: istniejące firmy oznaczyć jako approved, żeby nie odciąć
+  działających kont.
+- Przed zatwierdzeniem pracodawca może się logować, potwierdzić e-mail, uzupełnić profil
+  firmy i usunąć konto, ale nie może dodawać ofert (/process i /save -> 403).
+  Sprawdzenie obok verified_email=True, np. osobna zależność require_approved_employer.
+- Endpointy (tylko admin):
+  - GET  /api/admin/employers?status=pending       (firma, NIP, e-mail, data rejestracji,
+                                                    czy e-mail jest potwierdzony)
+  - POST /api/admin/employers/{company_id}/approve
+  - POST /api/admin/employers/{company_id}/reject  (body: reason)
+  Zatwierdzać dopiero po potwierdzeniu e-maila (pkt 1), inaczej 409.
+- Status i powód odrzucenia widoczne dla pracodawcy w GET /api/employer/accounts/company.
+- Maile przez outbox: do pracodawcy o decyzji, ewentualnie do admina o nowym zgłoszeniu.
+  Nowy rodzaj wpisu = zmiana CHECK outbox_kind w bazie (jak w 002_potwierdzanie_emaila.sql).
+- Do ustalenia:
+  - czy odrzucony pracodawca może poprawić dane i zgłosić się ponownie,
+  - czy zmiana nazwy firmy po zatwierdzeniu wymaga ponownej akceptacji (inaczej
+    zatwierdzona firma może zmienić nazwę na cudzą),
+  - czy da się cofnąć zatwierdzenie i co wtedy z opublikowanymi ofertami.
+- Pomoc przy decyzji: dane z rejestru REGON (pkt 2) i zgodność domeny e-maila (pkt 3).
+- Testy: 403 przed zatwierdzeniem, dostęp tylko dla admina, zatwierdzenie odblokowuje oferty.

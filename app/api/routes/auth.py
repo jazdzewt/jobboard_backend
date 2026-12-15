@@ -26,6 +26,7 @@ from app.security.rate_limit import (
 from app.security.tokens import create_access_token
 from app.services import email_verification as verification_service
 from app.services import passwords as password_service
+from app.services.accounts import revoke_tokens
 
 router = APIRouter()
 
@@ -81,6 +82,23 @@ async def me(user: UserEntity = Depends(get_current_user)):
             jest zablokowane.
     """
     return user
+
+
+@router.post("/logout-all", summary="Wylogowanie ze wszystkich urządzeń")
+async def logout_all(
+    user: UserEntity = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    """Unieważnia wszystkie wydane tokeny użytkownika, także ten z tego żądania.
+
+    Tokeny mają wspólną wersję na całe konto, więc nie da się tak wylogować jednego
+    urządzenia.
+
+    Raises:
+        HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403, gdy konto jest
+            zablokowane.
+    """
+    await revoke_tokens(db, user)
+    return "Logged out from all devices!"
 
 
 @router.put(
