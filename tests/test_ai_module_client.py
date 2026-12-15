@@ -202,18 +202,22 @@ async def test_set_offer_details_sends_full_copy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_set_offer_active_sends_company_in_form() -> None:
-    company_uuid, offer_uuid = uuid4(), uuid4()
-    seen: list[httpx.Request] = []
+@pytest.mark.parametrize("action", ["set_active", "set_inactive"])
+async def test_set_cv_status_sends_user_in_form(action) -> None:
+    user_uuid, file_uuid = uuid4(), uuid4()
+    requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json="active")
+        requests.append(request)
+        return httpx.Response(200, json="ok")
 
-    await _client(handler).set_offer_active(company_uuid, offer_uuid)
+    ai_client = _client(handler)
+    method = ai_client.set_cv_active if action == "set_active" else ai_client.set_cv_inactive
+    await method(user_uuid, file_uuid)
 
-    assert (seen[0].method, seen[0].url.path) == ("PUT", f"/offers/set_active/{offer_uuid}")
-    assert str(company_uuid).encode() in seen[0].read()
+    assert requests[0].method == "PUT"
+    assert requests[0].url.path == f"/cvs/{action}/{file_uuid}"
+    assert requests[0].content.decode() == f"user_uuid={user_uuid}"
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -17,7 +17,14 @@ from app.dependencies import (
     get_storage,
 )
 from app.main import app
-from app.models.domain import CompanyEntity, JobOfferEntity, UserEntity, UserRole
+from app.models.domain import (
+    CompanyEntity,
+    JobOfferEntity,
+    OutboxEntity,
+    OutboxKind,
+    UserEntity,
+    UserRole,
+)
 from app.security.tokens import create_access_token
 from app.validators.blacklist_validator import BlacklistValidator
 
@@ -66,6 +73,8 @@ def fake_ai_module_client() -> Iterator[MagicMock]:
     ai_module_client.save_cv = AsyncMock(return_value={"status": "CV added to the queue!"})
     ai_module_client.get_cv_attributes = AsyncMock(return_value={})
     ai_module_client.update_cv_attributes = AsyncMock(return_value={})
+    ai_module_client.set_cv_active = AsyncMock()
+    ai_module_client.set_cv_inactive = AsyncMock()
     ai_module_client.delete_cv = AsyncMock()
     ai_module_client.delete_all_cvs = AsyncMock()
     ai_module_client.process_offer = AsyncMock(return_value={})
@@ -74,7 +83,6 @@ def fake_ai_module_client() -> Iterator[MagicMock]:
     ai_module_client.set_offer_details = AsyncMock()
     ai_module_client.get_offer_attributes = AsyncMock(return_value={})
     ai_module_client.update_offer_attributes = AsyncMock(return_value={})
-    ai_module_client.set_offer_active = AsyncMock()
     ai_module_client.set_offer_inactive = AsyncMock()
     ai_module_client.set_offer_period = AsyncMock()
     ai_module_client.delete_offer = AsyncMock()
@@ -120,6 +128,16 @@ def session() -> Iterator[MagicMock]:
 def session_email_taken() -> Iterator[MagicMock]:
     """Atrapa sesji, w której konto o podanym e-mailu już istnieje."""
     yield from _override_db(_fake_session(email_taken=True))
+
+
+def queued(session: MagicMock) -> list[tuple[OutboxKind, UUID, UUID, bool]]:
+    """Wpisy dodane do outboxa: rodzaj, rekord, właściciel i czy są opóźnione (strażnik)."""
+    added = [call.args[0] for call in session.add.call_args_list]
+    return [
+        (entry.kind, entry.entity_id, entry.owner_id, entry.available_at > datetime.now(UTC))
+        for entry in added
+        if isinstance(entry, OutboxEntity)
+    ]
 
 
 def make_user(role: UserRole, password_hash: str, **overrides) -> UserEntity:

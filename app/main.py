@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI
 from redis.asyncio import Redis
@@ -20,6 +21,7 @@ from app.config import settings
 from app.database import engine, init_db
 from app.security.rate_limit import api_rate_limit, check_ip_ban
 from app.validators.blacklist_validator import BlacklistValidator
+from app.workers.outbox_worker import OutboxTargets, run_outbox
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +34,8 @@ async def lifespan(app: FastAPI):
     szkice CV), klienta modułu AI i klienta magazynu plików (SeaweedFS) razem
     z bucketem, jeśli go nie ma.
     Wczytuje też blacklistę słów (zmiany w pliku działają po restarcie).
-    Przy zamknięciu zamyka klientów i pulę połączeń z bazą.
+    Uruchamia też pętlę outboxa, która w tle synchronizuje moduł AI i magazyn z bazą.
+    Przy zamknięciu zatrzymuje pętlę, zamyka klientów i pulę połączeń z bazą.
     """
     await init_db()
 
@@ -55,7 +58,15 @@ async def lifespan(app: FastAPI):
         except StorageError:
             logger.exception("File storage unavailable at startup, bucket not verified")
 
-        yield
+        outbox = asyncio.create_task(run_outbox(OutboxTargets(ai_module_client, storage)))
+        try:
+            yield
+        finally:
+            # Przed zamknięciem klientów i puli, z których pętla korzysta. Przerwana
+            # wysyłka zostaje w outboxie i ruszy po restarcie.
+            outbox.cancel()
+            with suppress(asyncio.CancelledError):
+                await outbox
 
     await app.state.redis.aclose()
     await engine.dispose()

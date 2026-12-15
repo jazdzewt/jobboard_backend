@@ -4,9 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.validation import ensure_no_virus, read_logo, validate_text
-from app.clients.ai_module import AIModuleClient
 from app.database import get_db
-from app.dependencies import get_ai_module_client, get_blacklist_validator, require_role
+from app.dependencies import get_blacklist_validator, require_role
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.models.schemas import (
     CompanyResponse,
@@ -73,20 +72,17 @@ async def delete_employer_account(
     body: DeleteAccountRequest,
     user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
-    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
 ):
     """Usuwa konto zalogowanego pracodawcy razem z firmą, jej ofertami i aplikacjami na nie.
 
-    Oferty są usuwane także z modułu AI (razem z dopasowaniami), przed usunięciem
-    konta z bazy. Usuwane jest zawsze konto z tokenu (nie da się wskazać innego),
+    Z modułu AI oferty (razem z dopasowaniami) są usuwane w tle. Usuwane jest zawsze konto z tokenu (nie da się wskazać innego),
     a dodatkowo trzeba podać aktualne hasło, żeby przejęty token nie wystarczył.
 
     Raises:
         HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403 przy złym
-            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób,
-            502/503, gdy moduł AI nie działa (konto zostaje).
+            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób.
     """
-    await delete_employer(db, user, body.password, ai_module_client)
+    await delete_employer(db, user, body.password)
 
     return "Account successfully deleted!"
 

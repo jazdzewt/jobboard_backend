@@ -4,13 +4,9 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.validation import validate_text
-from app.clients.ai_module import AIModuleClient
-from app.clients.storage import Storage
 from app.database import get_db
 from app.dependencies import (
-    get_ai_module_client,
     get_blacklist_validator,
-    get_storage,
     require_role,
 )
 from app.models.domain import CandidateProfileEntity, UserEntity, UserRole
@@ -75,22 +71,19 @@ async def delete_user_account(
     body: DeleteAccountRequest,
     user: UserEntity = Depends(_candidate),
     db: AsyncSession = Depends(get_db),
-    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
-    storage: Storage = Depends(get_storage),
 ):
     """Usuwa konto zalogowanego kandydata razem ze wszystkimi jego danymi.
 
-    Znikają: profil, aplikacje, CV w module AI (z wynikami dopasowań), metadane CV
-    w bazie i pliki CV w magazynie. Usuwane jest zawsze konto z tokenu (nie da się
+    Od razu znikają konto, profil, aplikacje i metadane CV, a w tle CV w module AI
+    (z wynikami dopasowań) i pliki CV w magazynie. Usuwane jest zawsze konto z tokenu (nie da się
     wskazać innego), a dodatkowo trzeba podać aktualne hasło, żeby przejęty token
     nie wystarczył.
 
     Raises:
         HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403 przy złym
-            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób,
-            502/503, gdy moduł AI nie działa (konto nie zostaje wtedy usunięte).
+            haśle, innej roli lub zablokowanym koncie, 429 po przekroczeniu limitu prób.
     """
-    await delete_candidate_account(db, user, body.password, ai_module_client, storage)
+    await delete_candidate_account(db, user, body.password)
 
     return "Account successfully deleted!"
 

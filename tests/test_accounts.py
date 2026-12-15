@@ -7,13 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from app.clients.ai_module import AIServiceError
-from app.clients.storage import StorageError
 from app.main import app
-from app.models.domain import UserEntity, UserRole
+from app.models.domain import OutboxKind, UserEntity, UserRole
 from app.resources.constants import DELETE_ACCOUNT_RATE_LIMIT
 from app.security.passwords import hash_password
-from tests.conftest import BLACKLISTED_WORD, bearer, make_user
+from tests.conftest import BLACKLISTED_WORD, bearer, make_user, queued
 
 client = TestClient(app)
 
@@ -122,49 +120,21 @@ def test_delete_account_removes_current_user(session) -> None:
     session.commit.assert_awaited_once()
 
 
-def test_delete_account_removes_data_from_ai_module_db_and_storage_in_order(
+def test_delete_account_queues_ai_and_storage_cleanup_in_same_transaction(
     session, fake_ai_module_client, fake_storage
 ) -> None:
     user = _logged_in(session)
-    calls: list[str] = []
-    fake_ai_module_client.delete_all_cvs.side_effect = lambda *_: calls.append("ai")
-    session.commit.side_effect = lambda: calls.append("db")
-    fake_storage.delete_prefix.side_effect = lambda *_: calls.append("storage") or 2
 
-    response = _delete(user)
+    assert _delete(user).status_code == 200
 
-    assert response.status_code == 200
-    # Moduł AI przed bazą (da się ponowić), pliki po commicie.
-    assert calls == ["ai", "db", "storage"]
-    fake_ai_module_client.delete_all_cvs.assert_awaited_once_with(user.id)
-    fake_storage.delete_prefix.assert_awaited_once_with(f"cvs/{user.id}/")
-
-
-def test_delete_account_when_ai_module_down_keeps_account(
-    session, fake_ai_module_client, fake_storage
-) -> None:
-    user = _logged_in(session)
-    fake_ai_module_client.delete_all_cvs.side_effect = AIServiceError("connection refused")
-
-    response = _delete(user)
-
-    assert response.status_code == 503
-    session.execute.assert_not_awaited()
-    session.commit.assert_not_awaited()
+    assert queued(session) == [(OutboxKind.CANDIDATE, user.id, user.id, False)]
+    session.commit.assert_awaited_once()
+    # Robi to outbox, więc konto da się usunąć także bez modułu AI i magazynu.
+    fake_ai_module_client.delete_all_cvs.assert_not_awaited()
     fake_storage.delete_prefix.assert_not_awaited()
 
 
-def test_delete_account_storage_failure_still_deletes_account(session, fake_storage) -> None:
-    user = _logged_in(session)
-    fake_storage.delete_prefix.side_effect = StorageError("connection refused")
-
-    response = _delete(user)
-
-    assert response.status_code == 200
-    session.commit.assert_awaited_once()
-
-
-def test_delete_account_wrong_password_returns_403(session, fake_ai_module_client) -> None:
+def test_delete_account_wrong_password_returns_403(session) -> None:
     user = _logged_in(session)
 
     response = _delete(user, password="zlehaslo123")
@@ -172,7 +142,7 @@ def test_delete_account_wrong_password_returns_403(session, fake_ai_module_clien
     assert response.status_code == 403
     assert response.json() == {"detail": "Invalid password!"}
     session.execute.assert_not_awaited()
-    fake_ai_module_client.delete_all_cvs.assert_not_awaited()
+    assert queued(session) == []
 
 
 def test_delete_account_without_token_returns_401(session) -> None:

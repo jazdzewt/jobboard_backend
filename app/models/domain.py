@@ -8,6 +8,7 @@ from uuid import UUID as PyUUID
 from uuid import uuid4
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     Numeric,
     String,
@@ -77,6 +79,16 @@ class ApplicationStatus(StrEnum):
     IN_REVIEW = "in_review"
     REJECTED = "rejected"
     ACCEPTED = "accepted"
+
+
+class OutboxKind(StrEnum):
+    """Co trzeba zsynchronizować (zob. ``app.workers.outbox_worker``)."""
+
+    OFFER = "offer"
+    CV = "cv"
+    CV_FILE = "cv_file"
+    COMPANY = "company"
+    CANDIDATE = "candidate"
 
 
 def _enum_column(enum_cls: type[StrEnum], name: str) -> Enum:
@@ -399,3 +411,36 @@ class ApplicationEntity(Base):
         return (
             f"<ApplicationEntity(id={self.id}, offer_id={self.offer_id}, status='{self.status}')>"
         )
+
+
+class OutboxEntity(Base):
+    """Rekord czekający na synchronizację z modułem AI albo magazynem plików.
+
+    Wpis powstaje w tej samej transakcji co zmiana w bazie, a znika po udanej wysyłce
+    (zob. ``app.services.outbox``). Bez kluczy obcych, bo musi przetrwać usunięcie
+    rekordu, którego dotyczy.
+    """
+
+    __tablename__ = "outbox"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kind: Mapped[OutboxKind] = mapped_column(
+        _enum_column(OutboxKind, "outbox_kind"), nullable=False
+    )
+    entity_id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # Firma albo kandydat; dla wpisów o samej firmie i kandydacie to samo co ``entity_id``.
+    owner_id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # Najwcześniejszy moment (kolejnej) próby.
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    def __repr__(self):
+        return f"<OutboxEntity(id={self.id}, kind='{self.kind}', entity_id={self.entity_id})>"

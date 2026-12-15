@@ -14,10 +14,10 @@ from app.clients import antivirus
 from app.clients.ai_module import AIServiceError, AIServiceResponseError
 from app.clients.storage import StorageError
 from app.main import app
-from app.models.domain import CVFileEntity, UserEntity, UserRole
+from app.models.domain import CVFileEntity, OutboxKind, UserEntity, UserRole
 from app.resources.constants import AI_MODULE_RATE_LIMIT, CV_DRAFT_TTL_SECONDS, MAX_CV_BYTES
 from app.services.cvs import clean_filename
-from tests.conftest import bearer, make_user
+from tests.conftest import bearer, make_user, queued
 
 client = TestClient(app)
 
@@ -102,7 +102,7 @@ def _save(user: UserEntity, file_uuid: UUID, **overrides):
 
 @pytest.mark.asyncio
 async def test_process_scans_sends_to_ai_and_stores_draft(
-    candidate, ai, scan, storage, fake_redis
+    candidate, session, ai, scan, storage, fake_redis
 ) -> None:
     response = _process(candidate)
 
@@ -120,6 +120,8 @@ async def test_process_scans_sends_to_ai_and_stores_draft(
     ai.process_cv.assert_awaited_once_with(candidate.id, file_uuid, "cv_jan.pdf", PDF)
     storage_path = f"cvs/{candidate.id}/{file_uuid}.pdf"
     storage.put.assert_awaited_once_with(storage_path, PDF, "application/pdf")
+    # Strażnik usunie plik, jeśli kandydat nie zatwierdzi szkicu.
+    assert queued(session) == [(OutboxKind.CV_FILE, file_uuid, candidate.id, True)]
 
     draft = json.loads(await fake_redis.get(f"cv_upload:{file_uuid}"))
     assert draft["user_id"] == str(candidate.id)
@@ -260,7 +262,8 @@ async def test_save_confirms_in_ai_and_saves_active_cv(candidate, session, ai, f
     assert cv.storage_path == f"cvs/{candidate.id}/{file_uuid}.pdf"
     # Najpierw dezaktywacja poprzedniego aktywnego CV, potem zapis nowego.
     session.execute.assert_awaited_once()
-    session.commit.assert_awaited_once()
+    assert queued(session) == [(OutboxKind.CV, file_uuid, candidate.id, True)] * 2
+    assert session.commit.await_count == 2  # strażnicy, potem CV
     assert await fake_redis.get(f"cv_upload:{file_uuid}") is None
 
 
@@ -294,7 +297,7 @@ async def test_save_rejected_by_ai_rolls_back(candidate, session, ai, fake_redis
     assert response.status_code == 422
     assert response.json() == {"detail": "Wrong experience format!"}
     session.rollback.assert_awaited_once()
-    session.commit.assert_not_awaited()
+    session.commit.assert_awaited_once()  # tylko strażnik
     # Szkic zostaje, więc kandydat może poprawić atrybuty i spróbować ponownie.
     assert await fake_redis.get(f"cv_upload:{file_uuid}") is not None
 
@@ -307,7 +310,7 @@ async def test_save_when_ai_down_returns_503(candidate, session, ai, fake_redis)
 
     assert _save(candidate, file_uuid).status_code == 503
     session.rollback.assert_awaited_once()
-    session.commit.assert_not_awaited()
+    session.commit.assert_awaited_once()  # tylko strażnik
 
 
 @pytest.mark.asyncio
@@ -321,15 +324,30 @@ async def test_save_already_saved_returns_409(candidate, session, ai, fake_redis
 
 
 @pytest.mark.asyncio
-async def test_save_commit_failure_removes_cv_from_ai(candidate, session, ai, fake_redis) -> None:
+async def test_save_leaves_guard_when_commit_fails(candidate, session, ai, fake_redis) -> None:
     file_uuid = uuid4()
     await _put_draft(fake_redis, candidate, file_uuid)
-    session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
+    error = OperationalError("COMMIT", {}, Exception("connection lost"))
+    committed_before_ai: list = []
+    ai.save_cv.side_effect = lambda *_: committed_before_ai.extend(queued(session))
+    session.commit.side_effect = [None, error]
 
     with pytest.raises(OperationalError):
         _save(candidate, file_uuid)
 
-    ai.delete_cv.assert_awaited_once_with(candidate.id, file_uuid)
+    # Strażnicy byli zatwierdzeni, zanim moduł AI dostał CV.
+    assert committed_before_ai == [(OutboxKind.CV, file_uuid, candidate.id, True)] * 2
+
+
+@pytest.mark.asyncio
+async def test_save_already_accepted_by_ai_is_saved(candidate, session, ai, fake_redis) -> None:
+    """Ponowienie po /save, które moduł AI przyjął, ale backend nie zapisał."""
+    file_uuid = uuid4()
+    await _put_draft(fake_redis, candidate, file_uuid)
+    ai.save_cv.side_effect = AIServiceResponseError(409, "File already exists!")
+
+    assert _save(candidate, file_uuid).status_code == 200
+    assert session.commit.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -365,71 +383,47 @@ def _delete_cv(user: UserEntity, cv_id: UUID):
     return client.delete(f"{URL}/delete/{cv_id}", headers=bearer(user))
 
 
-def test_delete_cv_removes_from_db_ai_and_storage(candidate, session, ai, storage) -> None:
+def test_delete_cv_queues_ai_and_storage_cleanup(candidate, session, ai, storage) -> None:
     cv_id = uuid4()
-    path = f"cvs/{candidate.id}/{cv_id}.pdf"
-    _deleted(session, path)
+    _deleted(session, cv_id)
 
     response = _delete_cv(candidate, cv_id)
 
     assert response.status_code == 200
     statement = session.execute.call_args.args[0]
     assert str(statement).startswith("DELETE FROM cv_files")
-    ai.delete_cv.assert_awaited_once_with(candidate.id, cv_id)
+    assert queued(session) == [
+        (OutboxKind.CV, cv_id, candidate.id, False),
+        (OutboxKind.CV_FILE, cv_id, candidate.id, False),
+    ]
     session.commit.assert_awaited_once()
-    storage.delete.assert_awaited_once_with(path)
-
-
-def test_delete_cv_not_found_returns_404(candidate, session, ai, storage) -> None:
-    _deleted(session, None)
-
-    assert _delete_cv(candidate, uuid4()).status_code == 404
+    # Robi to outbox, więc CV da się usunąć także bez modułu AI i magazynu.
     ai.delete_cv.assert_not_awaited()
-    session.commit.assert_not_awaited()
     storage.delete.assert_not_awaited()
 
 
-def test_delete_cv_attached_to_application_returns_409(candidate, session, ai) -> None:
+def test_delete_cv_not_found_returns_404(candidate, session) -> None:
+    _deleted(session, None)
+
+    assert _delete_cv(candidate, uuid4()).status_code == 404
+    session.commit.assert_not_awaited()
+    assert queued(session) == []
+
+
+def test_delete_cv_attached_to_application_returns_409(candidate, session) -> None:
     session.execute = AsyncMock(side_effect=IntegrityError("DELETE", {}, Exception("fk")))
 
     assert _delete_cv(candidate, uuid4()).status_code == 409
     session.rollback.assert_awaited_once()
-    ai.delete_cv.assert_not_awaited()
+    assert queued(session) == []
 
 
-def test_delete_cv_missing_in_ai_still_deletes(candidate, session, ai, storage) -> None:
-    _deleted(session, "cvs/x/y.pdf")
-    ai.delete_cv.side_effect = AIServiceResponseError(404, "File not found!")
-
-    assert _delete_cv(candidate, uuid4()).status_code == 200
-    session.commit.assert_awaited_once()
-    storage.delete.assert_awaited_once()
-
-
-def test_delete_cv_when_ai_down_keeps_cv(candidate, session, ai, storage) -> None:
-    _deleted(session, "cvs/x/y.pdf")
-    ai.delete_cv.side_effect = AIServiceError("connection refused")
-
-    assert _delete_cv(candidate, uuid4()).status_code == 503
-    session.rollback.assert_awaited_once()
-    session.commit.assert_not_awaited()
-    storage.delete.assert_not_awaited()
-
-
-def test_delete_cv_storage_failure_still_succeeds(candidate, session, ai, storage) -> None:
-    _deleted(session, "cvs/x/y.pdf")
-    storage.delete.side_effect = StorageError("down")
-
-    assert _delete_cv(candidate, uuid4()).status_code == 200
-    session.commit.assert_awaited_once()
-
-
-def test_delete_cv_as_employer_returns_403(session, ai) -> None:
+def test_delete_cv_as_employer_returns_403(session) -> None:
     user = make_user(UserRole.EMPLOYER, "hash")
     session.get = AsyncMock(return_value=user)
 
     assert _delete_cv(user, uuid4()).status_code == 403
-    ai.delete_cv.assert_not_awaited()
+    assert queued(session) == []
 
 
 # --- atrybuty ---

@@ -5,6 +5,9 @@
    (``cv_upload:{file_uuid}``, ważny ``CV_DRAFT_TTL_SECONDS``).
 2. ``save_cv``: zatwierdzone atrybuty idą do modułu AI, a w bazie powstaje wiersz
    ``cv_files``. Plik nie jest wysyłany drugi raz, więc nie trzeba go ponownie skanować.
+
+Usuwanie z modułu AI i magazynu oraz sprzątanie po nieudanych zapisach i porzuconych
+szkicach robi outbox (``app.services.outbox``).
 """
 
 import json
@@ -17,20 +20,25 @@ from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import delete, select, update
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.ai_module import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.clients.ai_module import AIModuleClient, AIServiceResponseError
 from app.clients.storage import Storage, StorageError
-from app.models.domain import CVFileEntity, UserEntity
+from app.models.domain import CVFileEntity, OutboxKind, UserEntity
 from app.models.schemas import (
     CVAttributesResponse,
     CVAttributesUpdateRequest,
     CVDraftResponse,
     CVSaveRequest,
 )
-from app.resources.constants import CV_DRAFT_TTL_SECONDS, CV_FILENAME_MAX_LENGTH
+from app.resources.constants import (
+    CV_DRAFT_TTL_SECONDS,
+    CV_FILENAME_MAX_LENGTH,
+    OUTBOX_CV_DRAFT_FILE_DELAY_SECONDS,
+)
 from app.services.ai_errors import ai_errors
+from app.services.outbox import commit_guard, commit_save_guards, enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +49,14 @@ def _draft_key(file_uuid: UUID) -> str:
     return f"cv_upload:{file_uuid}"
 
 
-def _storage_prefix(user_id: UUID) -> str:
+def cv_storage_prefix(user_id: UUID) -> str:
     """Prefiks kluczy plików CV kandydata w magazynie (``cvs/{user_id}/``)."""
     return f"cvs/{user_id}/"
+
+
+def cv_storage_path(user_id: UUID, file_uuid: UUID) -> str:
+    """Klucz pliku CV w magazynie."""
+    return f"{cv_storage_prefix(user_id)}{file_uuid}.pdf"
 
 
 def clean_filename(filename: str | None) -> str:
@@ -57,6 +70,7 @@ def clean_filename(filename: str | None) -> str:
 
 
 async def process_cv(
+    db: AsyncSession,
     user: UserEntity,
     data: bytes,
     filename: str,
@@ -67,7 +81,8 @@ async def process_cv(
     """Wysyła przeskanowany PDF do modułu AI i zapisuje plik oraz szkic do ``save_cv``.
 
     Plik jest zapisywany dopiero po akceptacji przez moduł AI, żeby odrzucone CV
-    nie zostawały w magazynie. Moment wywołania jest zapisywany jako moment zgody.
+    nie zostawały w magazynie. Gdy kandydat nie zatwierdzi szkicu, plik usunie strażnik
+    z outboxa. Moment wywołania jest zapisywany jako moment zgody.
 
     Raises:
         HTTPException: kody z modułu AI (np. 422 przy niedozwolonej treści),
@@ -80,7 +95,14 @@ async def process_cv(
     with ai_errors("CV"):
         draft = await ai_module_client.process_cv(user.id, file_uuid, filename, data)
 
-    storage_path = f"{_storage_prefix(user.id)}{file_uuid}.pdf"
+    await commit_guard(
+        db,
+        OutboxKind.CV_FILE,
+        file_uuid,
+        user.id,
+        delay_seconds=OUTBOX_CV_DRAFT_FILE_DELAY_SECONDS,
+    )
+    storage_path = cv_storage_path(user.id, file_uuid)
     try:
         await storage.put(storage_path, data, "application/pdf")
     except StorageError:
@@ -147,8 +169,10 @@ async def save_cv(
     (tak samo robi moduł AI). Wiersz jest zapisywany (``flush``) przed wywołaniem
     modułu AI, żeby ograniczenia bazy (np. drugi zapis tego samego szkicu)
     zadziałały, zanim CV trafi do modułu AI. Gdy moduł AI odrzuci atrybuty,
-    transakcja jest wycofywana. Gdy po akceptacji nie uda się commit, CV jest
-    usuwane z modułu AI, żeby oba miejsca się zgadzały.
+    transakcja jest wycofywana. Gdy po akceptacji nie uda się commit, strażnik z outboxa
+    usunie CV z modułu AI i przywróci w nim poprzednie aktywne. 409 z modułu AI znaczy,
+    że przyjął je już poprzedni, przerwany zapis tego szkicu (z atrybutami z tamtej
+    próby), więc zostaje tylko zapis w bazie.
 
     Raises:
         HTTPException: 404, gdy brak szkicu, 409, gdy to CV jest już zapisane,
@@ -156,6 +180,7 @@ async def save_cv(
             przy błędzie modułu AI, 503, gdy Redis jest niedostępny.
     """
     draft = await _load_draft(redis, user, body.file_uuid)
+    await commit_save_guards(db, OutboxKind.CV, body.file_uuid, user.id)
 
     await db.execute(
         update(CVFileEntity)
@@ -179,20 +204,19 @@ async def save_cv(
 
     try:
         with ai_errors("CV"):
-            await ai_module_client.save_cv(
-                user.id, body.file_uuid, body.job_categories, body.skills, body.experience
-            )
+            try:
+                await ai_module_client.save_cv(
+                    user.id, body.file_uuid, body.job_categories, body.skills, body.experience
+                )
+            except AIServiceResponseError as e:
+                if e.status_code != 409:
+                    raise
+                logger.warning("CV %s already accepted by AI service", body.file_uuid)
     except HTTPException:
         await db.rollback()
         raise
 
-    try:
-        await db.commit()
-    except SQLAlchemyError:
-        await db.rollback()
-        logger.exception("CV %s accepted by AI service but not saved in database", cv.id)
-        await _delete_from_ai(ai_module_client, user.id, body.file_uuid)
-        raise
+    await db.commit()
     await db.refresh(cv)
 
     try:
@@ -202,17 +226,6 @@ async def save_cv(
         logger.warning("Redis unavailable, CV draft %s not deleted", body.file_uuid)
 
     return cv
-
-
-async def _delete_from_ai(ai_module_client: AIModuleClient, user_id: UUID, file_uuid: UUID) -> None:
-    """Usuwa CV z modułu AI po nieudanym zapisie w bazie; błąd jest tylko logowany.
-
-    Moduł AI zapisuje CV w tle, więc tuż po ``/save`` może go jeszcze nie mieć (404).
-    """
-    try:
-        await ai_module_client.delete_cv(user_id, file_uuid)
-    except AIServiceError:
-        logger.exception("Could not delete CV %s from AI service, data is out of sync", file_uuid)
 
 
 async def _get_own_cv(db: AsyncSession, user: UserEntity, cv_id: UUID) -> CVFileEntity:
@@ -282,87 +295,30 @@ async def update_cv_attributes(
     return _attributes_response(cv, attributes)
 
 
-async def delete_cv(
-    db: AsyncSession,
-    user: UserEntity,
-    cv_id: UUID,
-    ai_module_client: AIModuleClient,
-    storage: Storage,
-) -> None:
-    """Usuwa CV kandydata z bazy, modułu AI (z dopasowaniami) i plik z magazynu.
+async def delete_cv(db: AsyncSession, user: UserEntity, cv_id: UUID) -> None:
+    """Usuwa CV kandydata z bazy, a przez outbox z modułu AI i plik z magazynu.
 
-    Kolejność jak przy zapisie: ``DELETE`` w bazie (bez commita), potem moduł AI,
-    a na końcu commit. Dzięki temu CV wysłanego z aplikacją (klucz obcy bez
-    ``ondelete``) nie da się usunąć, zanim zniknie z modułu AI, a gdy moduł AI
-    nie działa, transakcja jest wycofywana i CV zostaje. Brak CV w module AI (404)
-    nie jest błędem: nie ma tam czego usuwać. Usunięcie aktywnego CV zostawia
-    kandydata bez aktywnego CV (tak samo w module AI). Plik jest usuwany po commicie,
-    a błąd magazynu jest tylko logowany.
+    Usunięcie aktywnego CV zostawia kandydata bez aktywnego CV (tak samo w module AI).
 
     Raises:
         HTTPException: 404, gdy kandydat nie ma takiego CV, 409, gdy CV jest
-            dołączone do aplikacji, 502/503, gdy moduł AI nie działa.
+            dołączone do aplikacji.
     """
     try:
         result = await db.execute(
             delete(CVFileEntity)
             .where(CVFileEntity.id == cv_id, CVFileEntity.candidate_id == user.id)
-            .returning(CVFileEntity.storage_path)
+            .returning(CVFileEntity.id)
         )
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, "CV is attached to an application and cannot be deleted!")
 
-    storage_path = result.scalar_one_or_none()
-    if storage_path is None:
+    if result.scalar_one_or_none() is None:
         await db.rollback()
         raise HTTPException(404, "CV not found!")
 
-    try:
-        with ai_errors("CV"):
-            try:
-                await ai_module_client.delete_cv(user.id, cv_id)
-            except AIServiceResponseError as e:
-                if e.status_code != 404:
-                    raise
-                logger.warning("CV %s not found in AI service, deleting only locally", cv_id)
-    except HTTPException:
-        await db.rollback()
-        raise
-
-    try:
-        await db.commit()
-    except SQLAlchemyError:
-        await db.rollback()
-        logger.exception("CV %s deleted from AI service but not from database", cv_id)
-        raise
-
-    try:
-        await storage.delete(storage_path)
-    except StorageError:
-        logger.exception("Could not delete CV file %s, file left in storage", storage_path)
-
-
-async def delete_all_from_ai_module(ai_module_client: AIModuleClient, user_id: UUID) -> None:
-    """Usuwa wszystkie CV kandydata z modułu AI (z dopasowaniami), np. przed usunięciem konta.
-
-    Raises:
-        HTTPException: 503, gdy moduł AI jest niedostępny, 502 przy jego błędzie.
-    """
-    with ai_errors("CV"):
-        await ai_module_client.delete_all_cvs(user_id)
-
-
-async def delete_all_files(storage: Storage, user_id: UUID) -> None:
-    """Usuwa z magazynu wszystkie pliki CV kandydata, też te z niezatwierdzonych szkiców.
-
-    Wywoływane po usunięciu konta z bazy, więc błąd jest tylko logowany: konta już
-    nie ma i nie da się zwrócić błędu, który kandydat mógłby naprawić ponowieniem.
-    """
-    prefix = _storage_prefix(user_id)
-    try:
-        deleted = await storage.delete_prefix(prefix)
-    except StorageError:
-        logger.exception("Could not delete CV files under %s, files left in storage", prefix)
-        return
-    logger.info("Deleted %d CV files under %s", deleted, prefix)
+    # Osobne wpisy: awaria modułu AI nie wstrzymuje usunięcia pliku i odwrotnie.
+    enqueue(db, OutboxKind.CV, cv_id, user.id)
+    enqueue(db, OutboxKind.CV_FILE, cv_id, user.id)
+    await db.commit()

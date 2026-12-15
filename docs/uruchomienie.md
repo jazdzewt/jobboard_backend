@@ -74,6 +74,11 @@ docker compose up -d
 
 Tabele są tworzone automatycznie przy starcie API.
 
+Razem z API działa pętla outboxa (`app/workers/outbox_worker.py`), osobnego procesu nie trzeba.
+W tle wysyła do modułu AI i SeaweedFS zmiany zapisane w bazie, np. zamknięcie oferty albo
+usunięcie konta, i ponawia je, gdy któryś z nich nie działa. Czekające wpisy są w tabeli `outbox`
+(`attempts` to liczba nieudanych prób, `last_error` ostatni błąd).
+
 Przy pierwszym starcie ClamAV pobiera bazę sygnatur (około 300 MB), więc jest gotowy
 dopiero po kilku minutach. Stan kontenerów:
 

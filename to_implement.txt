@@ -142,21 +142,14 @@ i aplikacje. Wydane tokeny usuniętego konta przestają działać od razu
 (get_current_user nie znajduje użytkownika -> 401).
 
 Kandydat (zrobione, app/services/candidates.py: delete_candidate_account):
-hasło -> /cvs/delete_all/{user_uuid} w module AI (przed bazą; gdy AI nie działa,
-503 i konto zostaje) -> baza -> pliki cvs/{user_id}/ w SeaweedFS (po commicie,
-błąd tylko w logach).
+hasło -> baza. CV w module AI i pliki cvs/{user_id}/ w SeaweedFS usuwa outbox (pkt 11).
 
 Pracodawca (zrobione, app/services/companies.py: delete_employer_account):
-hasło -> /offers/delete_all/{company_uuid} w module AI (przed bazą; gdy AI nie działa,
-503 i konto zostaje) -> baza.
+hasło -> baza. Oferty w module AI usuwa outbox (pkt 11).
 
 Zostało:
 - Usunięcie pracodawcy kasuje też aplikacje kandydatów na jego oferty -
   rozważyć powiadomienie kandydatów albo zamknięcie ofert zamiast kasowania.
-- Luka przy kandydacie: /cvs/save i zaraz potem usunięcie konta - worker modułu AI
-  może zapisać CV już po delete_all. Tak samo plik z /process w trakcie usuwania
-  może trafić do SeaweedFS po delete_prefix. Domknie to sprzątanie z pkt 10.
-- Gdy usunięcie plików się nie uda, zostają w SeaweedFS (też pkt 10).
 
 
 9. Autoryzacja modułu AI
@@ -179,84 +172,35 @@ tokenie, ale to nic nie daje, jeśli moduł AI da się wywołać bezpośrednio.
 
 10. Osierocone pliki CV w SeaweedFS
 -----------------------------------
-POST /api/cvs/process zapisuje PDF w SeaweedFS (cvs/{user_id}/{file_uuid}.pdf),
-a wiersz cv_files powstaje dopiero w /save. Jeśli kandydat nie zatwierdzi
-szkicu w ciągu godziny (CV_DRAFT_TTL_SECONDS), plik zostaje w magazynie bez
-wiersza w bazie. Tak samo, gdy /save się nie uda albo Redis się zrestartuje.
-
-- Prostsze rozwiązanie: w /process zapisywać pod cvs/pending/..., a w /save
-  kopiować (copy_object) do docelowego klucza i usuwać z pending. Wtedy
-  sprzątanie to reguła lifecycle "usuń z pending/ po 1-2 dniach"
-  (sprawdzić, czy SeaweedFS ją obsługuje; jeśli nie, zadanie okresowe).
-- Alternatywa bez zmiany kluczy: zadanie okresowe, które listuje cvs/ i usuwa
-  obiekty starsze niż TTL szkicu, których storage_path nie ma w cv_files.
-- Przy okazji: usuwanie pliku z magazynu przy usuwaniu CV i konta (pkt 8).
-- Kompensacja w save_cv (usunięcie z modułu AI po nieudanym commicie) może
-  trafić na 404, bo moduł AI zapisuje CV w tle. Wtedy CV zostaje w module AI
-  bez wiersza w cv_files - to samo zadanie mogłoby porównywać obie strony.
+Zrobione: /api/cvs/process przed zapisem pliku dodaje do outboxa opóźniony wpis
+(2 h), który usuwa plik, jeśli kandydat nie zatwierdził szkicu. Pliki porzucone przed
+wprowadzeniem outboxa (bez wiersza w cv_files) trzeba usunąć jednorazowo ręcznie.
 
 
-11. Spójność backendu i modułu AI (podwójny zapis)
+11. Spójność backendu, modułu AI i magazynu plików
 --------------------------------------------------
-Jest: operacje na ofertach i CV zmieniają bazę backendu i moduł AI w kolejności
-"zmiana w bazie (bez commita) -> moduł AI -> commit". Gdy moduł AI odrzuci zmianę
-albo nie działa, baza jest wycofywana. Gdy moduł AI przyjmie zmianę, a nie uda się
-commit (zerwane połączenie z bazą, restart, deadlock), _commit_or_undo w
-app/services/offers.py cofa w module AI to, co się da: okres publikacji
-(extend, edycja active_from), kopię pól do wyszukiwarki (edycja) i zamknięcie
-(close -> set_active). Nieudane cofnięcie zostawia tylko wpis w logach
-("data is out of sync"). Kopię pól naprawia ponowienie tej samej edycji.
+Zrobione (transactional outbox): tabela outbox, app/services/outbox.py (dodawanie
+wpisów) i app/workers/outbox_worker.py (pętla w lifespan). Wpis "rekord X wymaga
+synchronizacji" zapisuje się w jednej transakcji ze zmianą, a pętla doprowadza
+moduł AI i SeaweedFS do aktualnego stanu z bazy i ponawia błędy do skutku.
+- Przez outbox: przedłużanie, zamykanie, usuwanie i edycja pól oferty, usuwanie CV
+  (moduł AI i plik), usuwanie kont. Poza edycją działają też, gdy moduł AI leży.
+- Synchronicznie, bo moduł AI może odrzucić dane: /process, /save, edycja treści
+  i atrybutów. Przed /save i edycją tytułu/opisu zapisywany jest opóźniony wpis
+  (strażnik, 15 min), który po nieudanym commicie usuwa sierotę z modułu AI,
+  przywraca aktywne CV albo stary tytuł i opis.
+- Po /save jest też drugi strażnik (25 h): usuwa rekord, który worker modułu AI utworzył
+  po długim postoju, choć w backendzie był już usunięty. Zakłada, że arq porzuca
+  czekające zadania po dobie (domyślne expires_extra_ms); przy zmianie tego w module AI
+  zmienić też OUTBOX_LATE_GUARD_DELAY_SECONDS.
 
-Kolejności nie warto odwracać ("najpierw AI, potem baza"): okno między krokami
-zostaje, a obecny DELETE/flush przed wywołaniem AI sprawdza właściciela i klucze
-obce (np. CV dołączone do aplikacji -> 409) zanim cokolwiek zmieni się w AI.
-
-Przypadki bez cofnięcia (commit pada po udanej zmianie w AI):
-- Usunięcie oferty / CV: w AI już nie ma, w backendzie zostaje. Oferta znika
-  z wyszukiwarki, podgląd i edycja dają 409, plik CV zostaje w magazynie.
-  Ponowienie usunięcia naprawia (AI zwraca 404 = nie ma czego usuwać).
-- Edycja treści i atrybutów (tytuł, opis, skille, kategorie, doświadczenie):
-  zmiana zostaje w AI (dopasowania już przeliczone), backend ma stary tytuł/opis.
-  Ponowienie tej samej edycji naprawia. Możliwa poprawka: przed edycją pobrać
-  atrybuty (GET /offers/attributes, GET /cvs/attributes) i przy porażce odesłać je.
-- Wyścig z workerem po /save (oferta i CV): AI tylko kolejkuje zapis, więc
-  kompensacja (usunięcie z AI) może trafić na 404, a worker utworzy rekord chwilę
-  później. Zostaje sierota w AI: zawyżony total w wyszukiwarce, dopasowania dla
-  nieistniejącej oferty, a ponowny /save z tego samego szkicu dostaje 409
-  "already exists" (trzeba dodać od nowa przez /process). Najgroźniejszy przypadek.
-
-Rozwiązania:
-- Zadanie uzgadniające (prostsze): okresowo porównuje id ofert i CV w obu
-  miejscach (AI ma GET /offers/{company_uuid} i GET /cvs/{user_uuid}) i usuwa
-  z AI sieroty; może też wysyłać okres publikacji i stan zamknięcia z backendu.
-- Miękkie usuwanie: backend ustawia deleted_at i commituje (zawsze się udaje,
-  od tej chwili rekord jest usunięty dla wszystkich), potem usuwa z AI, na końcu
-  wiersz na stałe; niedokończone kroki ponawia proces w tle.
-- Transactional outbox (docelowo):
-  - Tabela np. ai_outbox (id BIGSERIAL, offer_id/cv_id, action, payload JSONB,
-    created_at, sent_at NULL = niewysłane, attempts, last_error).
-  - Zmiana w bazie i wiadomość "wyślij do AI" w jednej transakcji, więc do AI
-    nic nie trafia przed commitem: znika wyścig po /save i potrzeba cofania,
-    a edycja działa także, gdy AI leży (AI dogania z opóźnieniem).
-  - Proces w tle (pętla w lifespan albo worker arq; Redis już jest) wysyła
-    wiadomości po kolei dla danej oferty (kolejność ma znaczenie: extend vs close)
-    i ponawia błędy; monitoring wiadomości z wieloma nieudanymi próbami.
-  - Dostarczenie "co najmniej raz", więc AI musi znosić powtórzenia: /details
-    i /period już tak (pełna podmiana), usuwanie też (404 = sukces); 409
-    "already exists" przy /save trzeba traktować jako sukces.
-  - Tylko dla kroków, których AI nie odrzuca merytorycznie: kopia pól, okres
-    publikacji, zamykanie, usuwanie. Moderacja i walidacja treści (/process,
-    /save z atrybutami, edycja treści/atrybutów) muszą zostać synchroniczne,
-    bo użytkownik ma od razu dostać 422; ewentualnie rozdzielić w AI walidację
-    (synchronicznie) od zapisu (przez outbox) - większa przebudowa modułu AI.
-- Przy okazji: moduł AI nie sprawdza, kto go wywołuje (pkt 9), w tym nowe
-  PUT /offers/details i /offers/period.
-
-
-Źródła
-------
-- API Wykazu podatników VAT: https://www.gov.pl/web/kas/api-wykazu-podatnikow-vat.
-- Jak korzystać z wykazu:    https://www.gov.pl/web/kas/jak-korzystac-z-wykazu
-- REGON API (GUS):           https://api.stat.gov.pl/Home/RegonApi?lang=en
-- gusregon (PyPI):           https://pypi.org/project/gusregon/
-- gusex (opis klucza BIR1):  https://hex.pm/packages/gusex/1.2.0/files
+Zostało:
+- Edycja samych pól z bazy (np. widełek) nadal wymaga działającego modułu AI, bo
+  odpowiedź PATCH zawiera atrybuty, które są tylko tam.
+- Gdy moduł AI przyjmie /save, ale jego worker ostatecznie nie zapisze rekordu, wpis
+  jest ponawiany co 10 min bez końca (ERROR w logach od 10. próby). Backend nie ma
+  z czego odtworzyć rekordu; trzeba dodać ofertę/CV od nowa.
+- Monitoring: alert na wpisy z dużym attempts
+  (SELECT * FROM outbox WHERE attempts >= 10), ewentualnie w /api/health.
+- Moduł AI nie sprawdza, kto go wywołuje (pkt 9), w tym PUT /offers/details
+  i /offers/period.

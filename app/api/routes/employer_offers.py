@@ -26,7 +26,7 @@ from app.models.schemas import (
     OfferSaveRequest,
 )
 from app.security.rate_limit import ai_module_rate_limit
-from app.services import offers as offer_service
+from app.services import employer_offers as offer_service
 from app.services.companies import get_own_company
 from app.validators.base import InputValidator
 
@@ -167,9 +167,8 @@ async def extend_offer(
     body: OfferExtendRequest,
     user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
-    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
 ):
-    """Przesuwa koniec publikacji oferty (``expires_at``), także w module AI.
+    """Przesuwa koniec publikacji oferty (``expires_at``); w module AI chwilę później, w tle.
 
     Działa dla ofert aktywnych, zaplanowanych i wygasłych najwyżej
     ``OFFER_REOPEN_WINDOW_DAYS`` dni temu (wznowienie). Aplikacje na ofertę zostają.
@@ -178,11 +177,11 @@ async def extend_offer(
         HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
             oferty w firmie, 409, gdy oferta jest zamknięta albo wygasła zbyt dawno,
             422, gdy nowa data nie jest późniejsza od obecnej i od teraz albo jest dalej
-            niż ``OFFER_MAX_DURATION_DAYS`` dni, 502/503, gdy moduł AI nie działa.
+            niż ``OFFER_MAX_DURATION_DAYS`` dni.
     """
     company = await get_own_company(db, user)
 
-    return await offer_service.extend_offer(db, company, offer_id, body, ai_module_client)
+    return await offer_service.extend_offer(db, company, offer_id, body)
 
 
 @router.put(
@@ -192,20 +191,20 @@ async def close_offer(
     offer_id: UUID,
     user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
-    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
 ):
     """Zamyka ofertę przed ``expires_at``, np. gdy rekrutacja się skończyła.
 
-    Oferta dostaje status ``closed`` i znika z dopasowań i wyszukiwarki w module AI.
+    Oferta dostaje status ``closed`` i od razu znika z wyszukiwarki, a moduł AI jest
+    aktualizowany w tle.
     Aplikacje na nią zostają. Zamknięcie już zamkniętej oferty niczego nie zmienia.
 
     Raises:
         HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
-            oferty w firmie, 502/503, gdy moduł AI nie działa (wtedy oferta zostaje otwarta).
+            oferty w firmie.
     """
     company = await get_own_company(db, user)
 
-    return await offer_service.close_offer(db, company, offer_id, ai_module_client)
+    return await offer_service.close_offer(db, company, offer_id)
 
 
 @router.delete("/delete/{offer_id}", summary="Usunięcie własnej oferty")
@@ -213,15 +212,14 @@ async def delete_offer(
     offer_id: UUID,
     user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
-    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
 ):
-    """Usuwa ofertę firmy z bazy (razem z aplikacjami na nią) i z modułu AI (z dopasowaniami).
+    """Usuwa ofertę firmy z bazy (razem z aplikacjami na nią), a w tle z modułu AI.
 
     Raises:
         HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
-            oferty w firmie, 502/503, gdy moduł AI nie działa (wtedy oferta zostaje).
+            oferty w firmie.
     """
     company = await get_own_company(db, user)
-    await offer_service.delete_offer(db, company, offer_id, ai_module_client)
+    await offer_service.delete_offer(db, company, offer_id)
 
     return "Offer successfully deleted!"

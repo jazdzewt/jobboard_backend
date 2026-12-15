@@ -39,6 +39,7 @@ async def process_cv(
         description="Zgoda na przetwarzanie danych z CV (art. 22¹a Kodeksu pracy)."
     ),
     user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
     ai_module_client: AIModuleClient = Depends(get_ai_module_client),
     storage: Storage = Depends(get_storage),
     redis: Redis = Depends(get_redis),
@@ -63,7 +64,7 @@ async def process_cv(
     await ensure_no_virus(data)
 
     return await cv_service.process_cv(
-        user, data, cv_service.clean_filename(file.filename), ai_module_client, storage, redis
+        db, user, data, cv_service.clean_filename(file.filename), ai_module_client, storage, redis
     )
 
 
@@ -143,19 +144,16 @@ async def delete_cv(
     cv_id: UUID,
     user: UserEntity = Depends(_candidate),
     db: AsyncSession = Depends(get_db),
-    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
-    storage: Storage = Depends(get_storage),
 ):
-    """Usuwa CV kandydata z bazy, z modułu AI (razem z dopasowaniami) i plik PDF.
+    """Usuwa CV kandydata z bazy, a w tle z modułu AI (z dopasowaniami) i plik PDF.
 
     Gdy to było aktywne CV, kandydat zostaje bez aktywnego CV. CV wysłanego
     z aplikacją nie da się usunąć.
 
     Raises:
         HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma takiego CV,
-            409, gdy CV jest dołączone do aplikacji, 502/503, gdy moduł AI nie działa
-            (wtedy CV zostaje).
+            409, gdy CV jest dołączone do aplikacji.
     """
-    await cv_service.delete_cv(db, user, cv_id, ai_module_client, storage)
+    await cv_service.delete_cv(db, user, cv_id)
 
     return "CV successfully deleted!"

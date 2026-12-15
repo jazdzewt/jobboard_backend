@@ -1,0 +1,233 @@
+"""Pętla w tle, która wysyła wpisy z outboxa do modułu AI i magazynu plików.
+
+Działa w procesie API (uruchamiana w ``lifespan``). Przy kilku procesach każdy ma swoją
+pętlę, ale blokada w Postgresie dopuszcza jednego nadawcę naraz. Wpis znika dopiero po
+udanej wysyłce, więc po awarii może zostać wysłany drugi raz; wszystkie operacje
+to znoszą. Zob. ``app.services.outbox``.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.clients.ai_module import AIModuleClient, AIServiceResponseError
+from app.clients.storage import Storage
+from app.database import AsyncSessionLocal
+from app.models.domain import (
+    CompanyEntity,
+    CVFileEntity,
+    JobOfferEntity,
+    JobOfferStatus,
+    OutboxEntity,
+    OutboxKind,
+    UserEntity,
+)
+from app.resources.constants import (
+    OUTBOX_ALERT_ATTEMPTS,
+    OUTBOX_POLL_SECONDS,
+    OUTBOX_RETRY_BASE_SECONDS,
+    OUTBOX_RETRY_MAX_SECONDS,
+    OUTBOX_SEND_TIMEOUT_SECONDS,
+)
+from app.services.cvs import cv_storage_path, cv_storage_prefix
+from app.services.employer_offers import offer_details
+
+logger = logging.getLogger(__name__)
+
+# Dowolna stała: klucz blokady Postgresa, którą trzyma aktualny nadawca.
+_SENDER_LOCK = 7_203_411
+
+
+@dataclass(frozen=True)
+class OutboxTargets:
+    """Systemy, które outbox doprowadza do stanu z bazy."""
+
+    ai: AIModuleClient
+    storage: Storage
+
+
+def _send_timeout() -> asyncio.Timeout:
+    """Limit czasu na wysyłkę.
+
+    Nie obejmować nim zapytań do bazy: przerwane zapytanie psuje transakcję,
+    w której zapisywany jest wynik próby.
+    """
+    return asyncio.timeout(OUTBOX_SEND_TIMEOUT_SECONDS)
+
+
+async def _ignore_missing(request: Awaitable[None]) -> None:
+    """Przy usuwaniu 404 z modułu AI znaczy, że nie ma już czego usuwać."""
+    try:
+        await request
+    except AIServiceResponseError as e:
+        if e.status_code != 404:
+            raise
+
+
+async def _sync_offer(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity) -> None:
+    """Ustawia w module AI status, okres publikacji, kopię pól i treść oferty z bazy.
+
+    Oferty, której nie ma w bazie, nie może być też w module AI. 404 dla istniejącej
+    oferty jest błędem do ponowienia: moduł AI zapisuje oferty w tle i tuż po ``/save``
+    może jej jeszcze nie mieć.
+    """
+    ai, company_id, offer_id = targets.ai, entry.owner_id, entry.entity_id
+    offer = await db.get(JobOfferEntity, offer_id)
+
+    async with _send_timeout():
+        if offer is None:
+            await _ignore_missing(ai.delete_offer(company_id, offer_id))
+            return
+
+        # Najpierw status: dla nieaktywnej oferty moduł AI nie liczy dopasowań po zmianie
+        # okresu. Zamkniętej oferty nie da się otworzyć, więc aktywacja nie jest potrzebna.
+        if offer.status == JobOfferStatus.CLOSED:
+            await ai.set_offer_inactive(company_id, offer_id)
+        await ai.set_offer_period(
+            company_id, offer_id, active_from=offer.active_from, expires_at=offer.expires_at
+        )
+        await ai.set_offer_details(company_id, offer_id, offer_details(offer))
+
+        # Treść różni się tylko po nieudanym commicie edycji. Bez porównania każda
+        # synchronizacja kasowałaby dopasowania i liczyła je od nowa.
+        current = await ai.get_offer_attributes(company_id, offer_id)
+        text = {"title": offer.title, "description": offer.description}
+        changes = {field: value for field, value in text.items() if current.get(field) != value}
+        if changes:
+            logger.warning("Offer %s text differs in AI service, restoring", offer_id)
+            await ai.update_offer_attributes(company_id, offer_id, changes)
+
+
+async def _sync_cv(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity) -> None:
+    """Usuwa z modułu AI CV, którego nie ma w bazie, i wyrównuje, które CV jest aktywne.
+
+    Aktywność trzeba przywracać, bo moduł AI po przyjęciu nowego CV dezaktywuje
+    poprzednie, także gdy zapis nowego w bazie się nie udał.
+    """
+    ai, user_id, cv_id = targets.ai, entry.owner_id, entry.entity_id
+    cv = await db.get(CVFileEntity, cv_id)
+    active_id = await db.scalar(
+        select(CVFileEntity.id).where(
+            CVFileEntity.candidate_id == user_id, CVFileEntity.is_active.is_(True)
+        )
+    )
+
+    async with _send_timeout():
+        if cv is None:
+            await _ignore_missing(ai.delete_cv(user_id, cv_id))
+        elif not cv.is_active:
+            await ai.set_cv_inactive(user_id, cv_id)
+        if active_id is not None:
+            await ai.set_cv_active(user_id, active_id)
+
+
+async def _sync_cv_file(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity) -> None:
+    """Usuwa z magazynu plik CV, którego nie ma w bazie (usunięte albo porzucony szkic)."""
+    if await db.get(CVFileEntity, entry.entity_id) is not None:
+        return
+    async with _send_timeout():
+        await targets.storage.delete(cv_storage_path(entry.owner_id, entry.entity_id))
+
+
+async def _sync_company(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity) -> None:
+    """Usuwa z modułu AI wszystkie oferty firmy, której nie ma w bazie."""
+    if await db.get(CompanyEntity, entry.entity_id) is not None:
+        return
+    async with _send_timeout():
+        await targets.ai.delete_all_offers(entry.entity_id)
+
+
+async def _sync_candidate(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity) -> None:
+    """Usuwa z modułu AI i magazynu wszystkie CV kandydata, którego nie ma w bazie."""
+    if await db.get(UserEntity, entry.entity_id) is not None:
+        return
+    async with _send_timeout():
+        await targets.ai.delete_all_cvs(entry.entity_id)
+        # Cały prefiks, więc także pliki z niezatwierdzonych szkiców.
+        await targets.storage.delete_prefix(cv_storage_prefix(entry.entity_id))
+
+
+_HANDLERS: dict[
+    OutboxKind, Callable[[AsyncSession, OutboxTargets, OutboxEntity], Awaitable[None]]
+] = {
+    OutboxKind.OFFER: _sync_offer,
+    OutboxKind.CV: _sync_cv,
+    OutboxKind.CV_FILE: _sync_cv_file,
+    OutboxKind.COMPANY: _sync_company,
+    OutboxKind.CANDIDATE: _sync_candidate,
+}
+
+
+def _schedule_retry(entry: OutboxEntity, error: Exception) -> None:
+    """Odkłada wpis na później, po każdej nieudanej próbie na dwa razy dłużej."""
+    entry.attempts += 1
+    entry.last_error = repr(error)
+    # Wykładnik ograniczony, żeby po wielu próbach nie liczyć ogromnych potęg.
+    delay = OUTBOX_RETRY_BASE_SECONDS * 2 ** min(entry.attempts - 1, 16)
+    entry.available_at = datetime.now(UTC) + timedelta(seconds=min(delay, OUTBOX_RETRY_MAX_SECONDS))
+
+    level = logging.ERROR if entry.attempts >= OUTBOX_ALERT_ATTEMPTS else logging.WARNING
+    logger.log(
+        level,
+        "Outbox: %s %s not synchronized (attempt %d): %r",
+        entry.kind,
+        entry.entity_id,
+        entry.attempts,
+        error,
+    )
+
+
+async def process_next(targets: OutboxTargets) -> bool:
+    """Obsługuje najstarszy gotowy wpis: po sukcesie go usuwa, po błędzie odkłada.
+
+    Stan rekordu jest czytany po pobraniu wpisu, więc zmiana zatwierdzona w trakcie
+    wysyłki nie ginie: ma własny wpis, obsługiwany później.
+
+    Returns:
+        ``True``, gdy wpis został obsłużony (także nieudanie), ``False``, gdy nie ma
+        gotowych wpisów albo wysyła już inny proces.
+
+    Raises:
+        SQLAlchemyError: Przy błędzie bazy; wpis zostaje wtedy bez zmian.
+    """
+    async with AsyncSessionLocal() as db, db.begin():
+        if not await db.scalar(select(func.pg_try_advisory_xact_lock(_SENDER_LOCK))):
+            return False
+
+        entry = await db.scalar(
+            select(OutboxEntity)
+            .where(OutboxEntity.available_at <= datetime.now(UTC))
+            .order_by(OutboxEntity.id)
+            .limit(1)
+        )
+        if entry is None:
+            return False
+
+        try:
+            await _HANDLERS[entry.kind](db, targets, entry)
+        except SQLAlchemyError:
+            raise
+        except Exception as e:
+            # Każdy inny błąd, także nieprzewidziany: jeden wpis nie może blokować reszty.
+            _schedule_retry(entry, e)
+        else:
+            await db.delete(entry)
+        return True
+
+
+async def run_outbox(targets: OutboxTargets) -> None:
+    """Obsługuje wpisy bez końca, aż zadanie zostanie anulowane przy zamykaniu API."""
+    while True:
+        try:
+            worked = await process_next(targets)
+        except Exception:
+            logger.exception("Outbox worker failed, retrying")
+            worked = False
+        if not worked:
+            await asyncio.sleep(OUTBOX_POLL_SECONDS)

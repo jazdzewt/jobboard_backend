@@ -139,6 +139,31 @@ class AIModuleClient:
             json={"user_uuid": str(user_uuid), "file_uuid": str(file_uuid)} | changes,
         )
 
+    async def set_cv_active(self, user_uuid: UUID, file_uuid: UUID) -> None:
+        """Aktywuje CV w module AI (``PUT /cvs/set_active/{file_uuid}``).
+
+        Pozostałe CV użytkownika są dezaktywowane. Moduł AI zleca policzenie
+        brakujących dopasowań.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiego CV (404).
+        """
+        await self._request(
+            "PUT", f"/cvs/set_active/{file_uuid}", data={"user_uuid": str(user_uuid)}
+        )
+
+    async def set_cv_inactive(self, user_uuid: UUID, file_uuid: UUID) -> None:
+        """Dezaktywuje CV w module AI (``PUT /cvs/set_inactive/{file_uuid}``).
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiego CV (404).
+        """
+        await self._request(
+            "PUT", f"/cvs/set_inactive/{file_uuid}", data={"user_uuid": str(user_uuid)}
+        )
+
     async def delete_cv(self, user_uuid: UUID, file_uuid: UUID) -> None:
         """Usuwa CV z modułu AI (``DELETE /cvs/delete/{file_uuid}``).
 
@@ -210,7 +235,7 @@ class AIModuleClient:
 
         Args:
             details: Kopia pól oferty do filtrowania w wyszukiwarce
-                (zob. ``app.services.offers.offer_details``).
+                (zob. ``app.services.employer_offers.offer_details``).
 
         Raises:
             AIServiceError: Gdy moduł AI jest niedostępny.
@@ -307,20 +332,6 @@ class AIModuleClient:
             "PATCH",
             "/offers/attributes",
             json={"company_uuid": str(company_uuid), "offer_uuid": str(offer_uuid)} | changes,
-        )
-
-    async def set_offer_active(self, company_uuid: UUID, offer_uuid: UUID) -> None:
-        """Aktywuje ofertę w module AI (``PUT /offers/set_active/{offer_uuid}``).
-
-        Używane do cofnięcia zamknięcia, gdy nie udał się zapis w backendzie. Moduł AI
-        zleca wtedy policzenie brakujących dopasowań.
-
-        Raises:
-            AIServiceError: Gdy moduł AI jest niedostępny.
-            AIServiceResponseError: Gdy nie ma takiej oferty (404).
-        """
-        await self._request(
-            "PUT", f"/offers/set_active/{offer_uuid}", data={"company_uuid": str(company_uuid)}
         )
 
     async def set_offer_inactive(self, company_uuid: UUID, offer_uuid: UUID) -> None:

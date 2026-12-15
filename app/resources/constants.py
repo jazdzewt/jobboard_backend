@@ -78,6 +78,27 @@ CV_DRAFT_TTL_SECONDS = 60 * 60
 CV_ATTRIBUTE_MAX_ITEMS = 50
 CV_ATTRIBUTE_MAX_LENGTH = 100
 
+# --- Outbox: synchronizacja z modułem AI i magazynem (zob. app.services.outbox) ---
+
+# Jak często pętla sprawdza nowe wpisy, gdy nie ma nic do zrobienia.
+OUTBOX_POLL_SECONDS = 1
+# Limit czasu jednej próby. Zapas na moderację treści przez LLM przy jej przywracaniu.
+OUTBOX_SEND_TIMEOUT_SECONDS = 60
+# Odstęp po pierwszej nieudanej próbie; po każdej kolejnej dwa razy dłuższy, do maksimum.
+OUTBOX_RETRY_BASE_SECONDS = 5
+OUTBOX_RETRY_MAX_SECONDS = 10 * 60
+# Od tylu nieudanych prób błąd jest logowany jako ERROR, a nie WARNING.
+OUTBOX_ALERT_ATTEMPTS = 10
+# Po jakim czasie strażnik sprawdza, czy zmiana przyjęta przez moduł AI jest też w bazie.
+# Dłużej niż moduł AI może zapisywać rekord w tle (5 prób po najwyżej 120 s).
+OUTBOX_GUARD_DELAY_SECONDS = 15 * 60
+# Drugie sprawdzenie po /save, gdy worker modułu AI długo stał. Dłużej niż zadanie może
+# czekać w jego kolejce (arq porzuca je po dobie), więc potem nic już nie powstanie.
+OUTBOX_LATE_GUARD_DELAY_SECONDS = 25 * 60 * 60
+# Kiedy sprawdzić, czy plik ze szkicu CV został zapisany: po wygaśnięciu szkicu, z zapasem
+# na /save rozpoczęte w ostatniej chwili.
+OUTBOX_CV_DRAFT_FILE_DELAY_SECONDS = 2 * CV_DRAFT_TTL_SECONDS
+
 # --- Logowanie ---
 
 # Ważność tokenu dostępu (JWT). Zmiana dotyczy tylko nowo wydanych tokenów.
