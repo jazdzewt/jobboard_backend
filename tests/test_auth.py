@@ -18,7 +18,7 @@ from app.main import app
 from app.models.domain import UserEntity, UserRole
 from app.security.passwords import hash_password
 from app.security.rate_limit import login_rate_limit
-from app.security.tokens import create_access_token, decode_access_token
+from app.security.tokens import TokenData, create_access_token, decode_access_token
 
 client = TestClient(app)
 
@@ -34,6 +34,7 @@ def _user(**overrides) -> UserEntity:
         "password_hash": PASSWORD_HASH,
         "role": UserRole.CANDIDATE,
         "is_blocked": False,
+        "token_version": 0,
         "created_at": datetime.now(UTC),
     }
     return UserEntity(**(fields | overrides))
@@ -59,7 +60,7 @@ def test_login_returns_token_for_user(session) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["token_type"] == "bearer"
-    assert decode_access_token(body["access_token"]) == user.id
+    assert decode_access_token(body["access_token"]) == TokenData(user.id, 0)
     session.commit.assert_not_awaited()
 
 
@@ -155,7 +156,7 @@ def test_me_returns_current_user(session) -> None:
     user = _user()
     session.get = AsyncMock(return_value=user)
 
-    response = client.get("/api/auth/me", headers=_bearer(create_access_token(user.id)))
+    response = client.get("/api/auth/me", headers=_bearer(create_access_token(user.id, 0)))
 
     assert response.status_code == 200
     assert response.json()["id"] == str(user.id)
@@ -200,7 +201,7 @@ def test_me_with_invalid_token_returns_401(session, token) -> None:
 def test_me_for_deleted_account_returns_401(session) -> None:
     session.get = AsyncMock(return_value=None)
 
-    response = client.get("/api/auth/me", headers=_bearer(create_access_token(uuid4())))
+    response = client.get("/api/auth/me", headers=_bearer(create_access_token(uuid4(), 0)))
 
     assert response.status_code == 401
 
@@ -209,7 +210,7 @@ def test_me_for_blocked_account_returns_403(session) -> None:
     user = _user(is_blocked=True)
     session.get = AsyncMock(return_value=user)
 
-    response = client.get("/api/auth/me", headers=_bearer(create_access_token(user.id)))
+    response = client.get("/api/auth/me", headers=_bearer(create_access_token(user.id, 0)))
 
     assert response.status_code == 403
 

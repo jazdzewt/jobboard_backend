@@ -148,6 +148,26 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class PasswordChangeRequest(BaseModel):
+    """Zmiana hasła potwierdzona obecnym."""
+
+    current_password: Annotated[str, Field(max_length=PASSWORD_MAX_LENGTH)]
+    new_password: Password
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Prośba o link do resetu hasła."""
+
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    """Nowe hasło z tokenem z linku w mailu."""
+
+    token: Annotated[str, Field(max_length=1000)]
+    new_password: Password
+
+
 class DeleteAccountRequest(BaseModel):
     """Potwierdzenie usunięcia konta aktualnym hasłem."""
 

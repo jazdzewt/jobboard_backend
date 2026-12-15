@@ -10,3 +10,4 @@ pyjwt>=2.10
 aiobotocore>=3.10
 python-multipart>=0.0.20
 httpx>=0.29
+aiosmtplib>=5.1

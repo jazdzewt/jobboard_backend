@@ -69,6 +69,17 @@ services:
       - seaweedfs_data:/data
     restart: unless-stopped
 
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: jobboard_backend_mailpit
+    # Atrapa poczty do pracy lokalnej: łapie wszystkie maile i pokazuje je w przeglądarce,
+    # niczego nie wysyła dalej. Nie używać na produkcji. Tylko 127.0.0.1, bo w mailach są
+    # linki do resetu haseł.
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   clamav_data:

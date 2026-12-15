@@ -89,6 +89,7 @@ class OutboxKind(StrEnum):
     CV_FILE = "cv_file"
     COMPANY = "company"
     CANDIDATE = "candidate"
+    PASSWORD_RESET_EMAIL = "password_reset_email"
 
 
 def _enum_column(enum_cls: type[StrEnum], name: str) -> Enum:
@@ -117,6 +118,10 @@ class UserEntity(Base):
     # nie zależy od wielkości liter.
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(String, nullable=False)
+    # Rośnie przy każdej zmianie hasła; tokeny z inną wersją są nieważne.
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     role: Mapped[UserRole] = mapped_column(_enum_column(UserRole, "user_role"), nullable=False)
     is_blocked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
@@ -414,7 +419,7 @@ class ApplicationEntity(Base):
 
 
 class OutboxEntity(Base):
-    """Rekord czekający na synchronizację z modułem AI albo magazynem plików.
+    """Rekord czekający na synchronizację z modułem AI lub magazynem albo mail do wysłania.
 
     Wpis powstaje w tej samej transakcji co zmiana w bazie, a znika po udanej wysyłce
     (zob. ``app.services.outbox``). Bez kluczy obcych, bo musi przetrwać usunięcie

@@ -1,4 +1,4 @@
-"""Pętla w tle, która wysyła wpisy z outboxa do modułu AI i magazynu plików.
+"""Pętla w tle, która wysyła wpisy z outboxa do modułu AI i magazynu plików oraz maile.
 
 Działa w procesie API (uruchamiana w ``lifespan``). Przy kilku procesach każdy ma swoją
 pętlę, ale blokada w Postgresie dopuszcza jednego nadawcę naraz. Wpis znika dopiero po
@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.ai_module import AIModuleClient, AIServiceResponseError
+from app.clients.mail import MailClient
 from app.clients.storage import Storage
 from app.database import AsyncSessionLocal
 from app.models.domain import (
@@ -34,9 +35,11 @@ from app.resources.constants import (
     OUTBOX_RETRY_BASE_SECONDS,
     OUTBOX_RETRY_MAX_SECONDS,
     OUTBOX_SEND_TIMEOUT_SECONDS,
+    PASSWORD_RESET_TOKEN_MINUTES,
 )
 from app.services.cvs import cv_storage_path, cv_storage_prefix
 from app.services.employer_offers import offer_details
+from app.services.passwords import password_reset_mail
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +49,11 @@ _SENDER_LOCK = 7_203_411
 
 @dataclass(frozen=True)
 class OutboxTargets:
-    """Systemy, które outbox doprowadza do stanu z bazy."""
+    """Systemy, do których wysyła outbox."""
 
     ai: AIModuleClient
     storage: Storage
+    mail: MailClient
 
 
 def _send_timeout() -> asyncio.Timeout:
@@ -153,6 +157,24 @@ async def _sync_candidate(db: AsyncSession, targets: OutboxTargets, entry: Outbo
         await targets.storage.delete_prefix(cv_storage_prefix(entry.entity_id))
 
 
+async def _send_password_reset(
+    db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
+) -> None:
+    """Wysyła link do resetu hasła, z tokenem utworzonym dopiero teraz.
+
+    Po długiej awarii poczty albo stałym odrzucaniu adresu rezygnuje: mail, na który
+    nikt już nie czeka, tylko by niepokoił.
+    """
+    user = await db.get(UserEntity, entry.entity_id)
+    if user is None or user.is_blocked:
+        return
+    if datetime.now(UTC) - entry.created_at > timedelta(minutes=PASSWORD_RESET_TOKEN_MINUTES):
+        logger.error("Password reset mail for user %s not sent: %s", user.id, entry.last_error)
+        return
+    async with _send_timeout():
+        await targets.mail.send(**password_reset_mail(user))
+
+
 _HANDLERS: dict[
     OutboxKind, Callable[[AsyncSession, OutboxTargets, OutboxEntity], Awaitable[None]]
 ] = {
@@ -161,6 +183,7 @@ _HANDLERS: dict[
     OutboxKind.CV_FILE: _sync_cv_file,
     OutboxKind.COMPANY: _sync_company,
     OutboxKind.CANDIDATE: _sync_candidate,
+    OutboxKind.PASSWORD_RESET_EMAIL: _send_password_reset,
 }
 
 
@@ -184,7 +207,7 @@ def _schedule_retry(entry: OutboxEntity, error: Exception) -> None:
 
 
 async def process_next(targets: OutboxTargets) -> bool:
-    """Obsługuje najstarszy gotowy wpis: po sukcesie go usuwa, po błędzie odkłada.
+    """Obsługuje najstarszy gotowy wpis (maile przed resztą): po sukcesie go usuwa, po błędzie odkłada.
 
     Stan rekordu jest czytany po pobraniu wpisu, więc zmiana zatwierdzona w trakcie
     wysyłki nie ginie: ma własny wpis, obsługiwany później.
@@ -203,7 +226,9 @@ async def process_next(targets: OutboxTargets) -> bool:
         entry = await db.scalar(
             select(OutboxEntity)
             .where(OutboxEntity.available_at <= datetime.now(UTC))
-            .order_by(OutboxEntity.id)
+            # Maile pierwsze: użytkownik na nie czeka, a zawieszony moduł AI potrafi
+            # zająć pętlę na minutę przy każdym wpisie.
+            .order_by(OutboxEntity.kind != OutboxKind.PASSWORD_RESET_EMAIL, OutboxEntity.id)
             .limit(1)
         )
         if entry is None:

@@ -6,7 +6,7 @@ Polecenia są podane dla Windows (PowerShell). Na Linuksie i macOS zamiast
 ## 1. Wymagania
 
 - **Python 3.14**: na tę wersję jest ustawiony projekt (`target-version` w `pyproject.toml`).
-- **Docker Desktop**: PostgreSQL, antywirus ClamAV, Redis i magazyn plików SeaweedFS (`docker-compose.yml`).
+- **Docker Desktop**: PostgreSQL, antywirus ClamAV, Redis i magazyn plików SeaweedFS i Mailpit, atrapa poczty (`docker-compose.yml`).
 
   | Kontener                  | Obraz                  | Port na hoście | Zmienna w `.env` |
   |---------------------------|------------------------|----------------|------------------|
@@ -14,6 +14,7 @@ Polecenia są podane dla Windows (PowerShell). Na Linuksie i macOS zamiast
   | `jobboard_backend_clamav` | `clamav/clamav:stable` | `3310`         | `CLAMAV_PORT`    |
   | `jobboard_backend_redis`  | `redis:7-alpine`       | `6380`         | `REDIS_PORT`     |
   | `jobboard_backend_seaweedfs` | `chrislusf/seaweedfs:latest` | `8333` | `S3_PORT`      |
+  | `jobboard_backend_mailpit` | `axllent/mailpit:latest` | `1025` (SMTP), `8025` (podgląd) | `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` |
 
   Baza stoi na porcie `5433`, bo `5432` zajmuje baza modułu `jobboard`.
   Z tego samego powodu Redis stoi na `6380` (`6379` zajmuje Redis modułu `jobboard`).
@@ -56,6 +57,10 @@ Potem uzupełnij `.env`:
 - `S3_ACCESS_KEY`, `S3_SECRET_KEY`: klucze dostępu do SeaweedFS, wygenerowane tak samo.
   Bez wartości domyślnej, więc bez nich nie wystartuje aplikacja, testy ani kontener `seaweedfs`.
   Kontener czyta je przy każdym starcie, więc po zmianie wystarczy `docker compose up -d seaweedfs`.
+- `MAIL_*`, `FRONTEND_URL`: domyślne wartości pasują do Mailpita. `FRONTEND_URL` to adres frontendu,
+  do którego prowadzą linki w mailach (`<FRONTEND_URL>/reset-password#token=...`).
+  Na produkcji ustaw serwer SMTP dostawcy, `MAIL_SECURITY=starttls` (port 587) albo `tls` (465),
+  `MAIL_USERNAME`, `MAIL_PASSWORD` i `MAIL_FROM` z własnej domeny. Mailpit niczego nie dostarcza.
 
 **Linie, których nie uzupełniasz, usuń**: pusta wartość (np. `CLAMAV_PORT=`) nadpisuje
 wartość domyślną z `app/config.py` pustym napisem.
@@ -72,7 +77,13 @@ docker compose up -d
 .venv\Scripts\python -m uvicorn app.main:app --reload
 ```
 
-Tabele są tworzone automatycznie przy starcie API.
+Tabele są tworzone automatycznie przy starcie API, ale nowe kolumny w istniejących tabelach już nie.
+Jeśli Twoja baza powstała przed dodaniem resetu hasła, uruchom raz (przy działającym kontenerze `db`,
+przed startem API; bez tego nie zadziała m.in. logowanie):
+
+```powershell
+Get-Content docs\migracje\001_reset_hasla.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
+```
 
 Razem z API działa pętla outboxa (`app/workers/outbox_worker.py`), osobnego procesu nie trzeba.
 W tle wysyła do modułu AI i SeaweedFS zmiany zapisane w bazie, np. zamknięcie oferty albo
@@ -95,10 +106,17 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 |-------------------------------------|-------------------------------------------------------|
 | http://127.0.0.1:8000/docs          | Swagger, dokumentacja i ręczne wywoływanie endpointów |
 | http://127.0.0.1:8000/api/health    | Stan bazy, ClamAV, Redisa i SeaweedFS                 |
+| http://localhost:8025               | Mailpit, podgląd wysłanych maili                      |
 | `localhost:5433`                    | PostgreSQL (dane logowania z `.env`)                  |
 | `localhost:3310`                    | clamd (ClamAV) po TCP                                 |
 | `localhost:6380`                    | Redis (liczniki limitera żądań, bany IP)              |
 | `localhost:8333`                    | SeaweedFS, API S3 (klucze `S3_*` z `.env`)            |
+
+### Reset hasła bez frontendu
+
+1. `POST /api/auth/forgot-password` z e-mailem istniejącego konta.
+2. Po chwili mail pojawia się na http://localhost:8025. Skopiuj z linku część po `#token=`.
+3. `POST /api/auth/reset-password` z tym tokenem i nowym hasłem. Link działa raz, przez 30 minut.
 
 ### Logowanie w Swaggerze
 
@@ -134,6 +152,7 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
   osobny i pusty dla każdego testu.
 - `tests/test_storage.py` testuje klienta SeaweedFS (`app/clients/storage.py`) na atrapie klienta S3,
   a pozostałe testy dostają atrapę magazynu (fixture `fake_storage`).
+- `tests/test_mail.py` testuje klienta poczty na małym serwerze SMTP uruchamianym w teście (bez Mailpita).
 - Żaden test nie łączy się z bazą, prawdziwym ClamAV, Redisem ani SeaweedFS. Zielone testy nie sprawdzają
   więc połączenia z kontenerami. To sprawdzisz przez `/api/health` przy działającym API.
 - Testy importują konfigurację, więc `DATABASE_URL`, `RATE_LIMIT_SECRET`, `JWT_SECRET`, `S3_ACCESS_KEY` i `S3_SECRET_KEY` muszą być ustawione (w `.env` albo
@@ -155,6 +174,8 @@ docker compose down -v     # usuwa też wolumeny: baza i pliki w SeaweedFS od ze
 |-------|-------------------------|
 | `failed to connect to the docker API` | Uruchom Docker Desktop i poczekaj, aż wystartuje silnik. |
 | `ValidationError` z `database_url` przy starcie | Brak `DATABASE_URL` w `.env`. |
+| `column users.token_version does not exist` albo błąd ograniczenia `outbox_kind` | Baza sprzed dodania resetu hasła. Uruchom `docs/migracje/001_reset_hasla.sql` (zob. punkt 3). |
+| Mail z resetem nie przychodzi | Kontener `mailpit` nie działa albo `MAIL_*` są złe: zobacz `last_error` w tabeli `outbox` i logi API. Dla nieistniejącego konta mail celowo nie wychodzi, a odpowiedź jest taka sama. |
 | Błąd połączenia z bazą przy starcie API | Kontener `db` nie działa (`docker compose ps`) albo `DATABASE_URL` ma zły port, hasło lub nazwę bazy. |
 | `password authentication failed` | Hasło w `.env` zmieniono po pierwszym starcie bazy. Przywróć stare albo `docker compose down -v` (usuwa dane). |
 | `/api/health` pokazuje błąd `redis` | Kontener `redis` nie działa (`docker compose ps`) albo `REDIS_URL` ma zły port. Aplikacja działa dalej, ale **bez limitów żądań**, a każde chronione żądanie czeka około 1 s na timeout. |

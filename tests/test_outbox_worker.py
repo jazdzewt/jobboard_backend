@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from app.clients.ai_module import AIServiceError, AIServiceResponseError
+from app.clients.mail import MailError
 from app.clients.storage import StorageError
 from app.models.domain import (
     CompanyEntity,
@@ -22,6 +23,7 @@ from app.resources.constants import (
     OUTBOX_ALERT_ATTEMPTS,
     OUTBOX_RETRY_BASE_SECONDS,
     OUTBOX_RETRY_MAX_SECONDS,
+    PASSWORD_RESET_TOKEN_MINUTES,
 )
 from app.workers import outbox_worker
 from app.workers.outbox_worker import OutboxTargets, process_next, run_outbox
@@ -32,7 +34,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def targets(fake_ai_module_client, fake_storage) -> OutboxTargets:
-    return OutboxTargets(fake_ai_module_client, fake_storage)
+    return OutboxTargets(fake_ai_module_client, fake_storage, MagicMock(send=AsyncMock()))
 
 
 @pytest.fixture
@@ -55,6 +57,7 @@ def _queue(db: MagicMock, kind: OutboxKind, entity=None, active_cv_id=None, atte
         kind=kind,
         entity_id=uuid4(),
         owner_id=uuid4(),
+        created_at=datetime.now(UTC),
         available_at=datetime.now(UTC),
         attempts=attempts,
     )
@@ -233,6 +236,50 @@ async def test_nothing_is_deleted_while_record_exists(db, targets, kind, entity)
     targets.storage.delete_prefix.assert_not_awaited()
     targets.ai.delete_all_offers.assert_not_awaited()
     targets.ai.delete_all_cvs.assert_not_awaited()
+    db.delete.assert_awaited_once_with(entry)
+
+
+# --- mail z linkiem do resetu hasła ---
+
+
+async def test_password_reset_mail_is_sent(db, targets) -> None:
+    entry = _queue(db, OutboxKind.PASSWORD_RESET_EMAIL, make_user(UserRole.CANDIDATE, "hash"))
+
+    await process_next(targets)
+
+    targets.mail.send.assert_awaited_once()
+    assert targets.mail.send.await_args.kwargs["to"] == "jan@example.com"
+    db.delete.assert_awaited_once_with(entry)
+
+
+async def test_password_reset_mail_is_retried(db, targets) -> None:
+    entry = _queue(db, OutboxKind.PASSWORD_RESET_EMAIL, make_user(UserRole.CANDIDATE, "hash"))
+    targets.mail.send.side_effect = MailError("down")
+
+    await process_next(targets)
+
+    assert entry.attempts == 1
+    db.delete.assert_not_awaited()
+
+
+async def test_stale_password_reset_mail_is_dropped(db, targets, caplog) -> None:
+    entry = _queue(db, OutboxKind.PASSWORD_RESET_EMAIL, make_user(UserRole.CANDIDATE, "hash"))
+    entry.created_at -= timedelta(minutes=PASSWORD_RESET_TOKEN_MINUTES + 1)
+
+    await process_next(targets)
+
+    targets.mail.send.assert_not_awaited()
+    db.delete.assert_awaited_once_with(entry)
+    assert caplog.records[-1].levelname == "ERROR"
+
+
+@pytest.mark.parametrize("user", [None, make_user(UserRole.CANDIDATE, "hash", is_blocked=True)])
+async def test_no_password_reset_mail_for_deleted_or_blocked_user(db, targets, user) -> None:
+    entry = _queue(db, OutboxKind.PASSWORD_RESET_EMAIL, user)
+
+    await process_next(targets)
+
+    targets.mail.send.assert_not_awaited()
     db.delete.assert_awaited_once_with(entry)
 
 

@@ -16,6 +16,7 @@ from app.api.routes import (
     user_offers,
 )
 from app.clients.ai_module import connect_ai_module_client
+from app.clients.mail import MailClient
 from app.clients.storage import StorageError, open_storage
 from app.config import settings
 from app.database import engine, init_db
@@ -34,7 +35,8 @@ async def lifespan(app: FastAPI):
     szkice CV), klienta modułu AI i klienta magazynu plików (SeaweedFS) razem
     z bucketem, jeśli go nie ma.
     Wczytuje też blacklistę słów (zmiany w pliku działają po restarcie).
-    Uruchamia też pętlę outboxa, która w tle synchronizuje moduł AI i magazyn z bazą.
+    Uruchamia też pętlę outboxa, która w tle synchronizuje moduł AI i magazyn z bazą
+    i wysyła maile.
     Przy zamknięciu zatrzymuje pętlę, zamyka klientów i pulę połączeń z bazą.
     """
     await init_db()
@@ -58,7 +60,8 @@ async def lifespan(app: FastAPI):
         except StorageError:
             logger.exception("File storage unavailable at startup, bucket not verified")
 
-        outbox = asyncio.create_task(run_outbox(OutboxTargets(ai_module_client, storage)))
+        targets = OutboxTargets(ai_module_client, storage, MailClient())
+        outbox = asyncio.create_task(run_outbox(targets))
         try:
             yield
         finally:

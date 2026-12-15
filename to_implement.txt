@@ -19,9 +19,9 @@ Cel: upewnić się, że użytkownik ma dostęp do skrzynki podanej przy rejestra
 - Link w mailu prowadzi na stronę frontendu, która dopiero wysyła POST.
   NIE potwierdzać przez sam GET: skanery poczty (Outlook, Gmail, antywirusy)
   otwierają linki automatycznie i potwierdzałyby konta za użytkownika.
-- Wysyłka maili: SMTP (aiosmtplib) albo dostawca z API (Resend, Mailgun, SendGrid).
-- Lokalnie: Mailpit w docker-compose.yml (łapie wszystkie maile, ma podgląd w przeglądarce).
-- Testy: podmienić wysyłkę maili na atrapę.
+- Wysyłka maili jest gotowa (przy resecie hasła, pkt 7): app/clients/mail.py, Mailpit
+  lokalnie, wysyłka przez outbox. Wystarczy nowy rodzaj wpisu i nowe aud tokenu
+  (nowy rodzaj wpisu = zmiana CHECK w bazie, jak w docs/migracje/001_reset_hasla.sql).
 
 
 2. NIP pracodawcy wymagany i weryfikowany w rejestrze
@@ -94,40 +94,64 @@ Proponowane połączenie:
 6. Rate limiter: dalsze kroki
 ----------------------------
 Jest: app/security/rate_limit.py, limit na IP z licznikami w Redisie (stałe okno,
-INCR + EXPIRE NX, IP jako HMAC), podpięty pod rejestrację
-(10 żądań / godzinę z jednego IP, wspólnie dla kandydata i pracodawcy).
-Gdy Redis nie działa: żądania przechodzą bez limitu (błąd w logach).
-Bany: każde 429 to wykroczenie (wspólny licznik dla wszystkich limiterów);
-3 wykroczenia w 24 h -> ban na całe API na 10 min (potem licznik od zera).
+INCR + EXPIRE NX, IP jako HMAC). Gdy Redis nie działa: żądania przechodzą bez limitu
+(błąd w logach). Limity (stałe w app/resources/constants.py):
+- całe API poza /api/health: 100 / minutę
+- rejestracja (kandydat i pracodawca wspólnie): 10 / godzinę
+- logowanie: 20 / 15 min
+- zmiana hasła: 5 / 15 min, prośba o reset hasła: 5 / godzinę
+- usuwanie konta: 5 / 15 min
+- wgrywanie logo: 20 / godzinę
+- moduł AI (/process, /save i edycja atrybutów, CV i oferty wspólnie): 60 / godzinę
+Bany: każde 429 z limitera to wykroczenie (wspólny licznik dla wszystkich limiterów);
+3 wykroczenia w 24 h -> ban na całe API na 20 min (potem licznik od zera).
 
-- Odbanowanie przez admina: endpoint w admin.py, przyjmuje IP, liczy HMAC
-  (client_id) i usuwa klucz ban:<hmac> (oraz ratelimit:violations:<hmac>).
-- Biała lista IP, których nigdy nie banujemy (np. monitoring) - w config.py.
-  Zwłaszcza /api/health jest objęty banem.
-- Rozważyć, czy 3 odrzucone żądania to nie za mało: użytkownik, który po 429
-  ponowi formularz dwa razy, dostaje bana (stałe w app/resources/constants.py).
-
-- Logowanie: limiter na IP + osobny limit na e-mail (np. 5 nieudanych prób
-  na 15 min). Sam limit na IP nie chroni przed zgadywaniem hasła z wielu IP.
-- IPv6: liczyć po prefiksie /64 zamiast pełnego adresu (klient zwykle dostaje
-  całą pulę /64 i może zmieniać adres, omijając limit).
-- Gdy Redis nie działa, każde chronione żądanie czeka ~1 s (redis_timeout).
-  Jeśli to przeszkadza: zapamiętać awarię i przez np. 30 s nie pytać Redisa.
-- Za reverse proxy: uvicorn z --proxy-headers --forwarded-allow-ips=<proxy>,
-  inaczej wszyscy dzielą jeden limit (adres proxy).
-- Ewentualnie limity przenieść do config.py, żeby dało się je zmieniać z .env.
+Do zrobienia, od najważniejszego:
+1) Łagodniejsze bany. Trzy odrzucenia to mało: gdy frontend przekroczy 100 żądań
+   na minutę i wyśle jeszcze trzy, użytkownik od razu ma bana, a na uczelni czy
+   w biurze dostają go wszyscy z tego samego IP.
+   Propozycja: BAN_THRESHOLD 3 -> 10, VIOLATION_WINDOW_SECONDS 24 h -> 1 h.
+2) Konfiguracja za proxy (przy wdrożeniu, bez zmian w kodzie). Bez niej wszyscy
+   użytkownicy mają wspólny limit i wspólnego bana (adres proxy).
+   - nginx: proxy_set_header X-Forwarded-For $remote_addr;
+     Przy okazji client_max_body_size 6m (domyślnie 1 MB, CV może mieć 5 MB)
+     i proxy_read_timeout 130s (domyślnie 60 s, na moduł AI czekamy do 120 s).
+   - uvicorn: --proxy-headers --forwarded-allow-ips=<IP nginxa>. Domyślnie ufa tylko
+     127.0.0.1, więc przy nginxie w osobnym kontenerze ta opcja jest konieczna.
+   - Port 8000 niedostępny z zewnątrz, zwłaszcza przy --forwarded-allow-ips=*
+     (inaczej każdy poda w nagłówku dowolne IP i ominie limity).
+   - Cloudflare / load balancer przed nginxem: dodatkowo moduł real_ip w nginxie.
+   - Sprawdzenie: w logach uvicorna ma być IP klienta, a nie nginxa.
+3) /api/health podlega banom (check_ip_ban jest zależnością całej aplikacji). Nie ma
+   limitu, ale zbanowane IP dostanie tam 429, więc monitoring może zgłosić fałszywą
+   awarię. Wyłączyć health z banów albo dodać białą listę IP w config.py.
+4) IPv6: liczyć po prefiksie /64 zamiast pełnego adresu (klient zwykle dostaje
+   całą pulę /64 i może zmieniać adres, omijając limit).
+5) Może poczekać:
+   - Odbanowanie przez admina: endpoint w admin.py (pliku jeszcze nie ma), przyjmuje IP,
+     liczy HMAC (client_id) i usuwa klucz ban:<hmac> oraz ratelimit:violations:<hmac>.
+   - Gdy Redis nie działa, każde chronione żądanie czeka ~1 s (redis_timeout) na każde
+     sprawdzenie. Zapamiętać awarię i przez np. 30 s nie pytać Redisa.
+   - Limity przenieść do config.py, żeby dało się je zmieniać z .env.
 
 
 7. Logowanie: dalsze kroki
 --------------------------
 Jest: POST /api/auth/login (JWT w nagłówku Authorization: Bearer, ważny 60 min,
 bez refresh tokenów), GET /api/auth/me, get_current_user i require_role
-w app/dependencies.py, limit 10 prób logowania / 15 min z jednego IP.
+w app/dependencies.py, limit 20 prób logowania / 15 min z jednego IP.
 
-- Token nie jest unieważniany przy zmianie hasła ani "wylogowaniu" - działa do
-  wygaśnięcia. Rozwiązanie: refresh tokeny (pkt 5) albo pole users.token_version
-  wpisywane do tokenu i sprawdzane w get_current_user.
-- Limit nieudanych logowań na e-mail (pkt 6).
+Zmiana i reset hasła (zrobione, app/services/passwords.py): PUT /api/auth/password,
+POST /api/auth/forgot-password i /reset-password. Jednorazowy link ważny 30 min, mail
+przez outbox. Każda zmiana hasła zwiększa users.token_version i unieważnia stare tokeny.
+
+- Strona frontendu /reset-password: czyta token z adresu (po #token=) i wysyła go
+  z nowym hasłem w POST /api/auth/reset-password.
+- Produkcja: własna domena z SPF i DKIM, dostawca poczty w MAIL_* (Mailpit tylko lokalnie).
+- /forgot-password ma limit tylko na IP (5 / godzinę), więc z wielu adresów IP da się
+  zasypać czyjąś skrzynkę linkami.
+- "Wylogowanie" nie unieważnia tokenu. Wylogowanie ze wszystkich urządzeń: endpoint
+  zwiększający users.token_version; z jednego: refresh tokeny (pkt 5).
 - Zakładanie pierwszego admina: skrypt app/cli.py create-admin (hasło przez getpass);
   kolejni admini: POST /api/admin/accounts z require_role(UserRole.ADMIN).
 - Gdy dojdzie potwierdzanie e-maila (pkt 1): zdecydować, czy niepotwierdzony

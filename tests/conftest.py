@@ -148,6 +148,7 @@ def make_user(role: UserRole, password_hash: str, **overrides) -> UserEntity:
         "password_hash": password_hash,
         "role": role,
         "is_blocked": False,
+        "token_version": 0,
         "created_at": datetime.now(UTC),
     }
     return UserEntity(**(fields | overrides))
@@ -155,4 +156,4 @@ def make_user(role: UserRole, password_hash: str, **overrides) -> UserEntity:
 
 def bearer(user: UserEntity) -> dict[str, str]:
     """Nagłówek ``Authorization`` z ważnym tokenem dla użytkownika."""
-    return {"Authorization": f"Bearer {create_access_token(user.id)}"}
+    return {"Authorization": f"Bearer {create_access_token(user.id, user.token_version)}"}

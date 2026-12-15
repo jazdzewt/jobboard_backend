@@ -1,4 +1,4 @@
-"""Logowanie i dane zalogowanego użytkownika."""
+"""Logowanie, hasła i dane zalogowanego użytkownika."""
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -7,10 +7,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.domain import UserEntity
-from app.models.schemas import LoginRequest, TokenResponse, UserResponse
+from app.models.schemas import (
+    ForgotPasswordRequest,
+    LoginRequest,
+    PasswordChangeRequest,
+    ResetPasswordRequest,
+    TokenResponse,
+    UserResponse,
+)
 from app.security.passwords import verify_and_update_password
-from app.security.rate_limit import login_rate_limit
+from app.security.rate_limit import (
+    change_password_rate_limit,
+    forgot_password_rate_limit,
+    login_rate_limit,
+)
 from app.security.tokens import create_access_token
+from app.services import passwords as password_service
 
 router = APIRouter()
 
@@ -54,7 +66,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
         user.password_hash = new_hash
         await db.commit()
 
-    return TokenResponse(access_token=create_access_token(user.id))
+    return TokenResponse(access_token=create_access_token(user.id, user.token_version))
 
 
 @router.get("/me", response_model=UserResponse, summary="Dane zalogowanego użytkownika")
@@ -66,3 +78,62 @@ async def me(user: UserEntity = Depends(get_current_user)):
             jest zablokowane.
     """
     return user
+
+
+@router.put(
+    "/password",
+    response_model=TokenResponse,
+    dependencies=[Depends(change_password_rate_limit)],
+    summary="Zmiana własnego hasła",
+)
+async def change_password(
+    body: PasswordChangeRequest,
+    user: UserEntity = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Zmienia hasło i zwraca nowy token; wszystkie poprzednie przestają działać.
+
+    Trzeba podać obecne hasło, żeby przejęty token nie wystarczył do przejęcia konta.
+
+    Raises:
+        HTTPException: 401 bez tokenu lub przy nieważnym tokenie, 403 przy złym obecnym
+            haśle lub zablokowanym koncie, 409, gdy hasło zmieniło właśnie inne żądanie,
+            422, gdy nowe hasło jest niepoprawne albo takie samo, 429 po przekroczeniu
+            limitu prób.
+    """
+    version = await password_service.change_password(
+        db, user, body.current_password, body.new_password
+    )
+    return TokenResponse(access_token=create_access_token(user.id, version))
+
+
+@router.post(
+    "/forgot-password",
+    status_code=202,
+    dependencies=[Depends(forgot_password_rate_limit)],
+    summary="Prośba o link do resetu hasła",
+)
+async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """Wysyła w tle mail z jednorazowym linkiem do ustawienia nowego hasła.
+
+    Odpowiedź jest zawsze taka sama, żeby nie zdradzać, czy konto istnieje.
+
+    Raises:
+        HTTPException: 422 przy niepoprawnym e-mailu, 429 po przekroczeniu limitu próśb.
+    """
+    await password_service.request_password_reset(db, body.email)
+    return "If the account exists, a password reset link has been sent!"
+
+
+@router.post("/reset-password", summary="Ustawienie nowego hasła linkiem z maila")
+async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """Ustawia nowe hasło i wylogowuje użytkownika ze wszystkich urządzeń.
+
+    ``token`` to część linku z maila po ``#token=``. Potem trzeba się zalogować.
+
+    Raises:
+        HTTPException: 400, gdy link jest niepoprawny, wygasł albo był już użyty,
+            422 przy niepoprawnym nowym haśle.
+    """
+    await password_service.reset_password(db, body.token, body.new_password)
+    return "Password successfully changed!"

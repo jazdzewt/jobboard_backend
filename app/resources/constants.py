@@ -103,6 +103,8 @@ OUTBOX_CV_DRAFT_FILE_DELAY_SECONDS = 2 * CV_DRAFT_TTL_SECONDS
 
 # Ważność tokenu dostępu (JWT). Zmiana dotyczy tylko nowo wydanych tokenów.
 ACCESS_TOKEN_MINUTES = 60
+# Ważność linku do resetu hasła. Tyle też outbox próbuje wysłać maila z linkiem.
+PASSWORD_RESET_TOKEN_MINUTES = 30
 
 # --- Limity żądań z jednego IP (zob. app.security.rate_limit) ---
 
@@ -119,6 +121,15 @@ REGISTER_RATE_WINDOW_SECONDS = 60 * 60
 # Próby logowania, udane i nieudane.
 LOGIN_RATE_LIMIT = 20
 LOGIN_RATE_WINDOW_SECONDS = 15 * 60
+
+# Zmiana hasła (potwierdzana obecnym, więc limit utrudnia jego zgadywanie).
+CHANGE_PASSWORD_RATE_LIMIT = 5
+CHANGE_PASSWORD_RATE_WINDOW_SECONDS = 15 * 60
+
+# Prośby o link do resetu hasła. Każda może wysłać maila, więc limit chroni przed
+# zasypywaniem cudzej skrzynki.
+FORGOT_PASSWORD_RATE_LIMIT = 5
+FORGOT_PASSWORD_RATE_WINDOW_SECONDS = 60 * 60
 
 # Usuwanie konta (potwierdzane hasłem, więc limit utrudnia jego zgadywanie).
 DELETE_ACCOUNT_RATE_LIMIT = 5

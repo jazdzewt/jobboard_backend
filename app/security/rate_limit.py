@@ -43,8 +43,12 @@ from app.resources.constants import (
     API_RATE_WINDOW_SECONDS,
     BAN_SECONDS,
     BAN_THRESHOLD,
+    CHANGE_PASSWORD_RATE_LIMIT,
+    CHANGE_PASSWORD_RATE_WINDOW_SECONDS,
     DELETE_ACCOUNT_RATE_LIMIT,
     DELETE_ACCOUNT_RATE_WINDOW_SECONDS,
+    FORGOT_PASSWORD_RATE_LIMIT,
+    FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT,
     LOGIN_RATE_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT,
@@ -175,6 +179,20 @@ register_rate_limit = RateLimiter(
 # Próby logowania (udane i nieudane) z jednego IP.
 login_rate_limit = RateLimiter(
     scope="login", limit=LOGIN_RATE_LIMIT, window_seconds=LOGIN_RATE_WINDOW_SECONDS
+)
+
+# Zmiana hasła przez zalogowanego użytkownika.
+change_password_rate_limit = RateLimiter(
+    scope="change_password",
+    limit=CHANGE_PASSWORD_RATE_LIMIT,
+    window_seconds=CHANGE_PASSWORD_RATE_WINDOW_SECONDS,
+)
+
+# Prośby o link do resetu hasła.
+forgot_password_rate_limit = RateLimiter(
+    scope="forgot_password",
+    limit=FORGOT_PASSWORD_RATE_LIMIT,
+    window_seconds=FORGOT_PASSWORD_RATE_WINDOW_SECONDS,
 )
 
 # Usuwanie konta, wspólnie dla kandydata i pracodawcy.

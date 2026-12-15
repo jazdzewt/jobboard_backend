@@ -51,21 +51,21 @@ async def get_current_user(
     """Zwraca zalogowanego użytkownika na podstawie tokenu z nagłówka.
 
     Użytkownik jest wczytywany z bazy przy każdym żądaniu, więc zablokowanie
-    lub usunięcie konta działa od razu, a nie dopiero po wygaśnięciu tokenu.
+    lub usunięcie konta i zmiana hasła działają od razu, a nie dopiero po wygaśnięciu tokenu.
 
     Raises:
-        HTTPException: 401 przy braku, wygaśnięciu lub złym tokenie albo gdy konta
-            już nie ma, 403 gdy konto jest zablokowane.
+        HTTPException: 401 przy braku, wygaśnięciu lub złym tokenie, po zmianie hasła
+            albo gdy konta już nie ma, 403 gdy konto jest zablokowane.
     """
     if credentials is None:
         raise _INVALID_TOKEN
 
-    user_id = decode_access_token(credentials.credentials)
-    if user_id is None:
+    token = decode_access_token(credentials.credentials)
+    if token is None:
         raise _INVALID_TOKEN
 
-    user = await db.get(UserEntity, user_id)
-    if user is None:
+    user = await db.get(UserEntity, token.user_id)
+    if user is None or user.token_version != token.version:
         raise _INVALID_TOKEN
     if user.is_blocked:
         raise HTTPException(403, "Account is blocked!")

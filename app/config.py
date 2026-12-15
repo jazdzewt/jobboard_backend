@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -42,6 +43,19 @@ class Settings(BaseSettings):
 
     # Klucz podpisujący tokeny JWT. Jego zmiana unieważnia wszystkie wydane tokeny.
     jwt_secret: SecretStr
+
+    # Poczta przez SMTP (zob. app.clients.mail). Domyślnie Mailpit z docker-compose.yml.
+    mail_server: str = "localhost"
+    mail_port: int = 1025
+    mail_username: str | None = None
+    mail_password: SecretStr | None = None
+    # none: bez szyfrowania (tylko Mailpit), starttls: zwykle port 587, tls: zwykle 465.
+    mail_security: Literal["none", "starttls", "tls"] = "none"
+    mail_from: str = "JobBoard <noreply@jobboard.local>"
+    mail_timeout: float = 10
+
+    # Adres frontendu, do linków w mailach.
+    frontend_url: str = "http://localhost:3000"
 
     # Zakazane słowa (jedno w linii), wczytywane raz przy starcie aplikacji.
     blacklist_file: Path = RESOURCES_DIR / "blacklist.txt"
