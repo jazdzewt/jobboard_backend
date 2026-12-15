@@ -24,6 +24,8 @@ jobboard_backend/
 │   │       ├── user_cvs.py      # /api/cvs – CV kandydata
 │   │       ├── employer_offers.py # /api/employer/offers – oferty pracodawcy
 │   │       ├── user_offers.py   # /api/offers – publiczne wyszukiwanie i podgląd
+│   │       ├── user_applications.py     # /api/applications – aplikacje kandydata
+│   │       ├── employer_applications.py # /api/employer/applications – aplikacje dla pracodawcy
 │   │       ├── constants.py     # /api/constants – limity, listy wartości, miasta
 │   │       └── health.py        # /api/health – stan zależności
 │   ├── clients/                 # Klienci usług zewnętrznych
@@ -45,6 +47,7 @@ jobboard_backend/
 │   │   ├── cvs.py               # CV: process, save, atrybuty, usuwanie
 │   │   ├── employer_offers.py   # Oferty: process, save, edycja, przedłużanie, zamykanie
 │   │   ├── offer_search.py      # Publiczne wyszukiwanie i podgląd
+│   │   ├── applications.py      # Aplikacje: odpowiedzi, statusy, plik CV
 │   │   ├── outbox.py            # Dodawanie wpisów do outboxa
 │   │   ├── ai_errors.py         # Błędy modułu AI → odpowiedzi HTTP
 │   │   ├── ai_constants.py      # Stałe z modułu AI z cache w Redisie
@@ -264,6 +267,16 @@ Zmiany treści i atrybutów idą do modułu AI **przed** commitem, bo może je o
 2. Backend wczytuje ze swojej bazy oferty z otrzymanej strony, dokłada nazwę firmy, widełki i daty.
 3. Jeszcze raz sprawdza widoczność, bo status w backendzie jest rozstrzygający. Dlatego strona może mieć mniej pozycji, niż wynika z `total`.
 
+### Aplikacje (`app/services/applications.py`)
+
+Złożenie i przeglądanie aplikacji nie wymaga działającego modułu AI. Jest on potrzebny tylko do policzenia dopasowania, w tle.
+
+- **Pytania pracodawcy** są w `job_offers.application_form`. Nie trafiają do modułu AI.
+- **Odpowiedzi** w `applications.answers` mają w sobie treść i typ pytania z chwili aplikowania. Dzięki temu edycja formularza nie psuje złożonych aplikacji.
+- **Jedna aplikacja na ofertę:** pilnuje tego ograniczenie `uq_applications_offer_candidate`, także przy równoległych żądaniach.
+- **Statusy:** `submitted` → `in_review` (pierwsze otwarcie szczegółów) → `accepted` / `rejected`. Wiersz jest wtedy blokowany (`FOR UPDATE`), żeby otwarcie nie nadpisało równoczesnej decyzji.
+- **Dopasowanie:** po złożeniu aplikacji outbox pobiera z modułu AI wynik tej pary CV i oferty i zapisuje go w `match_score` i `match_details`. Wynik jest zamrożony: późniejsza edycja CV lub oferty go nie zmienia. Dostają go także kandydaci niespełniający wymagań; na liście są po wszystkich spełniających.
+
 ---
 
 ## 7. Outbox: synchronizacja w tle
@@ -292,6 +305,7 @@ flowchart LR
 | `candidate` | usuwa wszystkie CV usuniętego kandydata z modułu AI i prefiks `cvs/{user_id}/` z magazynu |
 | `password_reset_email` | wysyła link do resetu hasła |
 | `email_verification` | wysyła link potwierdzający, jeśli adres nie jest jeszcze potwierdzony |
+| `application_match` | pobiera wynik dopasowania CV do oferty i zapisuje go w aplikacji; gdy CV nie ma skilli, rezygnuje |
 
 Wpis nie mówi, co się zmieniło. Worker czyta aktualny stan, więc kolejność i powtórzenia nie szkodzą. Wyjątkiem są maile, które po awarii mogą przyjść dwa razy.
 
@@ -332,11 +346,11 @@ Identyfikatory nadaje backend i są wspólne dla obu systemów:
 | Wywołanie w backendzie | Endpointy modułu AI |
 |---|---|
 | synchronicznie (CV) | `POST /cvs/process`, `POST /cvs/save`, `GET` i `PATCH /cvs/attributes` |
-| synchronicznie (oferty) | `POST /offers/process`, `POST /offers/save`, `GET` i `PATCH /offers/attributes`, `GET /search/offers` |
+| synchronicznie (oferty) | `POST /offers/process`, `POST /offers/save`, `GET` i `PATCH /offers/attributes`, `POST /offers/…/matches`, `GET /search/offers` |
 | synchronicznie (stałe, cache 1 h w Redisie) | `GET /constants` |
-| przez outbox | `set_active` / `set_inactive`, `/offers/period`, `/offers/details`, `delete`, `delete_all`, przywracanie treści oferty |
+| przez outbox | `set_active` / `set_inactive`, `/offers/period`, `/offers/details`, `delete`, `delete_all`, przywracanie treści oferty, `/offers/…/score` |
 
-Endpointy dopasowań (`…/matches`) nie są jeszcze używane przez backend.
+`POST /offers/…/matches` zasila podgląd pasujących kandydatów. Backend usuwa z niego identyfikatory, bo ci kandydaci nie aplikowali. `POST /cvs/…/matches` (oferty dla kandydata) nie jest jeszcze używany.
 
 Zamianę błędów na odpowiedzi HTTP robi `ai_errors` (`app/services/ai_errors.py`), a jej wynik opisuje [`api.md`](api.md#błędy-modułu-ai). Moduł AI zapisuje rekordy w tle, więc jego `404` dla rekordu, który jest w bazie backendu, oznacza „jeszcze nie gotowe” i daje `409`.
 
@@ -401,7 +415,7 @@ erDiagram
 | `companies`          | `owner_user_id` (unikalny), `name`, `contact_email`, `description`, `nip`, `logo` (BYTEA, ładowane leniwie), `logo_content_type` |
 | `cv_files`           | `candidate_id`, `filename`, `storage_path` (unikalna), `is_active`, `consent_at`   |
 | `job_offers`         | `company_id`, `title`, `description`, `work_mode`, `city`, `contract_type`, `salary_*`, `status`, `active_from`, `expires_at`, `application_form` (JSONB) |
-| `applications`       | `offer_id`, `candidate_id` (para unikalna), `cv_file_id`, `status`, `answers` (JSONB), `match_score`, `applied_at` |
+| `applications`       | `offer_id`, `candidate_id` (para unikalna), `cv_file_id`, `status`, `answers` (JSONB), `match_score`, `match_details` (JSONB), `applied_at` |
 | `outbox`             | `kind`, `entity_id`, `owner_id`, `available_at`, `attempts`, `last_error`; bez kluczy obcych |
 
 - Usuwanie jest kaskadowe (`ON DELETE CASCADE`) z wyjątkiem `applications.cv_file_id`: CV wysłanego z aplikacją nie da się usunąć osobno, ale usunięcie całego konta przechodzi.
@@ -436,11 +450,19 @@ erDiagram
 | POST | `/api/employer/offers/process` | pracodawca ✉ | Dane oferty, propozycja atrybutów |
 | POST | `/api/employer/offers/save` | pracodawca ✉ | Zapis oferty |
 | GET, PATCH | `/api/employer/offers/attributes/{offer_id}` | pracodawca | Oferta z atrybutami, edycja |
+| GET | `/api/employer/offers/matches/{offer_id}` | pracodawca | Pasujący kandydaci, anonimowo |
 | PUT | `/api/employer/offers/extend/{offer_id}` | pracodawca | Przedłużenie lub wznowienie |
 | PUT | `/api/employer/offers/close/{offer_id}` | pracodawca | Zamknięcie |
 | DELETE | `/api/employer/offers/delete/{offer_id}` | pracodawca | Usunięcie |
 | GET | `/api/offers/search` | publiczny | Wyszukiwanie ofert |
 | GET | `/api/offers/{offer_id}` | publiczny | Podgląd oferty |
+| POST | `/api/applications` | kandydat ✉ | Aplikowanie na ofertę |
+| GET | `/api/applications` | kandydat | Własne aplikacje i ich statusy |
+| GET | `/api/applications/{application_id}` | kandydat | Własna aplikacja z odpowiedziami |
+| GET | `/api/employer/applications/offer/{offer_id}` | pracodawca | Aplikacje na ofertę |
+| GET | `/api/employer/applications/{application_id}` | pracodawca | Szczegóły, zmienia `submitted` na `in_review` |
+| GET | `/api/employer/applications/{application_id}/cv` | pracodawca | Plik CV |
+| PUT | `/api/employer/applications/{application_id}/status` | pracodawca | Zmiana statusu |
 | GET | `/api/constants` | publiczny | Limity i listy wartości backendu |
 | GET | `/api/constants/attributes` | publiczny | Kategorie, doświadczenie, limity skilli (z modułu AI) |
 | GET | `/api/constants/cities` | publiczny | Miasta i podpowiedzi |
@@ -455,7 +477,8 @@ Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
 ## 13. Znane problemy i uwagi
 
 **Brakujące funkcje**
-- **Aplikacje na oferty:** są tabela `applications` i pole `job_offers.application_form`, ale nie ma endpointów.
+- **Aplikacje:** kandydat nie może wycofać aplikacji i nie dostaje maila o zmianie statusu.
+- **Dopasowania dla kandydata:** moduł AI je liczy, ale backend nie udostępnia kandydatowi ofert według dopasowania.
 - **Brak list:** kandydat nie ma endpointu z listą swoich CV, a pracodawca z listą swoich ofert. Identyfikatory są zwracane tylko przy zapisie. Nie da się też zmienić aktywnego CV ani pobrać pliku PDF.
 - **Logo firmy:** widzi je tylko właściciel, brak publicznego endpointu.
 - **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma sposobu na założenie admina ani zablokowanie konta przez API.

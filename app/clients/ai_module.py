@@ -343,6 +343,42 @@ class AIModuleClient:
             json={"company_uuid": str(company_uuid), "offer_uuid": str(offer_uuid)} | changes,
         )
 
+    async def get_offer_matches(
+        self, company_uuid: UUID, offer_uuid: UUID, *, limit: int, exclude_user_uuids: list[UUID]
+    ) -> dict[str, Any]:
+        """Zwraca policzone dopasowania aktywnych CV do oferty, od najlepszych.
+
+        Wywołuje ``POST /offers/{company_uuid}/{offer_uuid}/matches``. Wynik zawiera
+        identyfikatory kandydatów, których nie wolno przekazywać pracodawcy.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404).
+        """
+        return await self._request(
+            "POST",
+            f"/offers/{company_uuid}/{offer_uuid}/matches",
+            json={"limit": limit, "exclude_user_uuids": [str(u) for u in exclude_user_uuids]},
+        )
+
+    async def score_cv(
+        self, company_uuid: UUID, offer_uuid: UUID, user_uuid: UUID, file_uuid: UUID
+    ) -> dict[str, Any]:
+        """Liczy dopasowanie CV do oferty (``POST /offers/{company_uuid}/{offer_uuid}/score``).
+
+        Działa też dla nieaktywnego CV i dla CV, które nie spełnia wymagań oferty.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma oferty albo CV, także jeszcze (404), mają
+                embeddingi innego modelu (409) albo CV nie ma skilli (422).
+        """
+        return await self._request(
+            "POST",
+            f"/offers/{company_uuid}/{offer_uuid}/score",
+            json={"user_uuid": str(user_uuid), "file_uuid": str(file_uuid)},
+        )
+
     async def set_offer_inactive(self, company_uuid: UUID, offer_uuid: UUID) -> None:
         """Dezaktywuje ofertę w module AI (``PUT /offers/set_inactive/{offer_uuid}``).
 

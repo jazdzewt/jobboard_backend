@@ -7,10 +7,16 @@ from redis.asyncio import Redis
 
 from app.clients.ai_module import AIModuleClient
 from app.dependencies import get_ai_module_client, get_redis
-from app.models.domain import ContractType, SalaryPeriod, WorkMode
+from app.models.domain import ApplicationQuestionType, ContractType, SalaryPeriod, WorkMode
 from app.models.schemas import AttributeConstantsResponse, CityResponse, ConstantsResponse
 from app.resources.constants import (
     ALLOWED_LOGO_CONTENT_TYPES,
+    APPLICATION_LONG_TEXT_MAX_LENGTH,
+    APPLICATION_MAX_OPTIONS,
+    APPLICATION_MAX_QUESTIONS,
+    APPLICATION_OPTION_MAX_LENGTH,
+    APPLICATION_QUESTION_MAX_LENGTH,
+    APPLICATION_SHORT_TEXT_MAX_LENGTH,
     CANDIDATE_NAME_MAX_LENGTH,
     CITY_SEARCH_DEFAULT_LIMIT,
     CITY_SEARCH_MAX_LENGTH,
@@ -67,6 +73,13 @@ async def get_constants(response: Response):
         offer_search_max_limit=OFFER_SEARCH_MAX_LIMIT,
         offer_search_max_offset=OFFER_SEARCH_MAX_OFFSET,
         city_search_max_length=CITY_SEARCH_MAX_LENGTH,
+        application_question_types=list(ApplicationQuestionType),
+        application_max_questions=APPLICATION_MAX_QUESTIONS,
+        application_question_max_length=APPLICATION_QUESTION_MAX_LENGTH,
+        application_max_options=APPLICATION_MAX_OPTIONS,
+        application_option_max_length=APPLICATION_OPTION_MAX_LENGTH,
+        application_short_text_max_length=APPLICATION_SHORT_TEXT_MAX_LENGTH,
+        application_long_text_max_length=APPLICATION_LONG_TEXT_MAX_LENGTH,
     )
 
 

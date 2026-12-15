@@ -27,7 +27,7 @@ from app.models.schemas import (
 from app.services.ai_errors import ai_errors
 
 
-def _visible(now: datetime):
+def offer_visible(now: datetime):
     """Warunek SQL: kandydaci widzą ofertę (aktywna i w okresie publikacji).
 
     Moduł AI filtruje tak samo, ale status w backendzie jest rozstrzygający
@@ -91,7 +91,7 @@ async def search_offers(
     statement = (
         select(JobOfferEntity, CompanyEntity.name)
         .join(CompanyEntity, CompanyEntity.id == JobOfferEntity.company_id)
-        .where(JobOfferEntity.id.in_(hits_by_id), _visible(datetime.now(UTC)))
+        .where(JobOfferEntity.id.in_(hits_by_id), offer_visible(datetime.now(UTC)))
     )
     rows = sorted((await db.execute(statement)).all(), key=lambda row: position[row[0].id])
 
@@ -121,7 +121,7 @@ async def get_public_offer(
         await db.execute(
             select(JobOfferEntity, CompanyEntity.name)
             .join(CompanyEntity, CompanyEntity.id == JobOfferEntity.company_id)
-            .where(JobOfferEntity.id == offer_id, _visible(datetime.now(UTC)))
+            .where(JobOfferEntity.id == offer_id, offer_visible(datetime.now(UTC)))
         )
     ).first()
     if row is None:

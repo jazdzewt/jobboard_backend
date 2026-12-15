@@ -21,6 +21,7 @@ from app.clients.mail import MailClient
 from app.clients.storage import Storage
 from app.database import AsyncSessionLocal
 from app.models.domain import (
+    ApplicationEntity,
     CompanyEntity,
     CVFileEntity,
     JobOfferEntity,
@@ -29,6 +30,7 @@ from app.models.domain import (
     OutboxKind,
     UserEntity,
 )
+from app.models.schemas import ApplicationMatch
 from app.resources.constants import (
     EMAIL_VERIFICATION_TOKEN_HOURS,
     OUTBOX_ALERT_ATTEMPTS,
@@ -158,6 +160,37 @@ async def _sync_candidate(db: AsyncSession, targets: OutboxTargets, entry: Outbo
         await targets.storage.delete_prefix(cv_storage_prefix(entry.entity_id))
 
 
+async def _score_application(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity) -> None:
+    """Zapisuje w aplikacji wynik dopasowania CV do oferty z modułu AI.
+
+    Raz zapisany wynik się nie zmienia, także po edycji CV albo oferty.
+    """
+    application = await db.get(ApplicationEntity, entry.entity_id)
+    if application is None or application.match_score is not None:
+        return
+    company_id = await db.scalar(
+        select(JobOfferEntity.company_id).where(JobOfferEntity.id == application.offer_id)
+    )
+    if company_id is None:
+        return
+
+    try:
+        async with _send_timeout():
+            result = await targets.ai.score_cv(
+                company_id, application.offer_id, application.candidate_id, application.cv_file_id
+            )
+    except AIServiceResponseError as e:
+        if e.status_code != 422:
+            raise
+        # CV bez skilli: ponawianie nic nie da, aplikacja zostaje bez wyniku.
+        logger.warning("Application %s cannot be scored: %s", application.id, e.detail)
+        return
+
+    match = ApplicationMatch.model_validate(result)
+    application.match_score = match.final_score
+    application.match_details = match.model_dump(mode="json")
+
+
 async def _send_mail(
     targets: OutboxTargets, entry: OutboxEntity, message: dict[str, str], max_age: timedelta
 ) -> None:
@@ -208,6 +241,7 @@ _HANDLERS: dict[
     OutboxKind.CANDIDATE: _sync_candidate,
     OutboxKind.PASSWORD_RESET_EMAIL: _send_password_reset,
     OutboxKind.EMAIL_VERIFICATION: _send_email_verification,
+    OutboxKind.APPLICATION_MATCH: _score_application,
 }
 _MAIL_KINDS = (OutboxKind.PASSWORD_RESET_EMAIL, OutboxKind.EMAIL_VERIFICATION)
 

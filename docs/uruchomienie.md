@@ -78,13 +78,11 @@ docker compose up -d
 ```
 
 Tabele są tworzone automatycznie przy starcie API, ale nowe kolumny w istniejących tabelach już nie.
-Jeśli Twoja baza powstała przed dodaniem resetu hasła albo potwierdzania e-maila, uruchom po kolei
-te skrypty z `docs/migracje`, których jeszcze nie uruchamiałeś (przy działającym kontenerze `db`,
-przed startem API; bez tego nie zadziała m.in. logowanie):
+Jeśli Twoja baza powstała przed dodaniem dopasowania do aplikacji, uruchom raz ten skrypt
+(przy działającym kontenerze `db`, przed startem API; bez tego nie zadziałają aplikacje na oferty):
 
 ```powershell
-Get-Content docs\migracje\001_reset_hasla.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
-Get-Content docs\migracje\002_potwierdzanie_emaila.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
+Get-Content docs\migracje\003_dopasowanie_aplikacji.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
 ```
 
 Razem z API działa pętla outboxa (`app/workers/outbox_worker.py`), osobnego procesu nie trzeba.
@@ -184,7 +182,7 @@ docker compose down -v     # usuwa też wolumeny: baza i pliki w SeaweedFS od ze
 |-------|-------------------------|
 | `failed to connect to the docker API` | Uruchom Docker Desktop i poczekaj, aż wystartuje silnik. |
 | `ValidationError` z `database_url` przy starcie | Brak `DATABASE_URL` w `.env`. |
-| `column users.token_version does not exist`, to samo z `email_verified_at` albo błąd ograniczenia `outbox_kind` | Baza sprzed dodania tych funkcji. Uruchom skrypty z `docs/migracje` (zob. punkt 3). |
+| `column applications.match_details does not exist` albo błąd ograniczenia `outbox_kind` przy aplikowaniu | Baza sprzed dodania dopasowania do aplikacji. Uruchom skrypt z `docs/migracje` (zob. punkt 3). |
 | `Email address is not verified!` (403) | Przed dodaniem CV albo oferty trzeba potwierdzić e-mail (zob. punkt 4). |
 | Mail z resetem nie przychodzi | Kontener `mailpit` nie działa albo `MAIL_*` są złe: zobacz `last_error` w tabeli `outbox` i logi API. Dla nieistniejącego konta mail celowo nie wychodzi, a odpowiedź jest taka sama. |
 | Błąd połączenia z bazą przy starcie API | Kontener `db` nie działa (`docker compose ps`) albo `DATABASE_URL` ma zły port, hasło lub nazwę bazy. |

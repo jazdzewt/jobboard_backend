@@ -12,6 +12,7 @@ from app.clients.ai_module import AIServiceError, AIServiceResponseError
 from app.clients.mail import MailError
 from app.clients.storage import StorageError
 from app.models.domain import (
+    ApplicationEntity,
     CompanyEntity,
     CVFileEntity,
     JobOfferEntity,
@@ -28,6 +29,7 @@ from app.resources.constants import (
 from app.workers import outbox_worker
 from app.workers.outbox_worker import OutboxTargets, process_next, run_outbox
 from tests.conftest import make_user
+from tests.test_applications import MATCH
 
 pytestmark = pytest.mark.asyncio
 
@@ -382,3 +384,62 @@ async def test_loop_survives_errors(targets, monkeypatch) -> None:
         await run_outbox(targets)
 
     assert calls.await_count == 3
+
+
+# --- dopasowanie aplikacji ---
+
+
+def _application(**overrides) -> ApplicationEntity:
+    fields = {"id": uuid4(), "offer_id": uuid4(), "candidate_id": uuid4(), "cv_file_id": uuid4()}
+    return ApplicationEntity(**(fields | overrides))
+
+
+async def test_application_gets_match_with_details(db, targets) -> None:
+    application, company_id = _application(), uuid4()
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, company_id)
+    targets.ai.score_cv.return_value = MATCH
+
+    assert await process_next(targets) is True
+
+    targets.ai.score_cv.assert_awaited_once_with(
+        company_id, application.offer_id, application.candidate_id, application.cv_file_id
+    )
+    assert application.match_score == MATCH["final_score"]
+    assert application.match_details == MATCH
+    db.delete.assert_awaited_once_with(entry)
+
+
+@pytest.mark.parametrize("application", [None, _application(match_score=0.5)])
+async def test_deleted_or_scored_application_is_skipped(db, targets, application) -> None:
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application)
+
+    await process_next(targets)
+
+    targets.ai.score_cv.assert_not_awaited()
+    db.delete.assert_awaited_once_with(entry)
+
+
+@pytest.mark.parametrize(
+    "error", [AIServiceError("down"), AIServiceResponseError(404, "File not found!")]
+)
+async def test_application_match_is_retried(db, targets, error) -> None:
+    application = _application()
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, uuid4())
+    targets.ai.score_cv.side_effect = error
+
+    await process_next(targets)
+
+    assert entry.attempts == 1
+    assert application.match_score is None
+    db.delete.assert_not_awaited()
+
+
+async def test_cv_without_skills_is_not_retried(db, targets) -> None:
+    application = _application()
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, uuid4())
+    targets.ai.score_cv.side_effect = AIServiceResponseError(422, "CV has no skills!")
+
+    await process_next(targets)
+
+    assert application.match_score is None
+    db.delete.assert_awaited_once_with(entry)

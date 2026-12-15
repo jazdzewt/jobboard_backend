@@ -13,9 +13,10 @@ Opis wszystkich endpointów: co przyjmują, co zwracają i jakie błędy zgłasz
 5. [CV (`/api/cvs`)](#5-cv-apicvs)
 6. [Oferty pracodawcy (`/api/employer/offers`)](#6-oferty-pracodawcy-apiemployeroffers)
 7. [Oferty publiczne (`/api/offers`)](#7-oferty-publiczne-apioffers)
-8. [Stałe (`/api/constants`)](#8-stałe-apiconstants)
-9. [Health (`/api/health`)](#9-health-apihealth)
-10. [Typy wspólne](#10-typy-wspólne)
+8. [Aplikacje (`/api/applications`, `/api/employer/applications`)](#8-aplikacje-apiapplications-apiemployerapplications)
+9. [Stałe (`/api/constants`)](#9-stałe-apiconstants)
+10. [Health (`/api/health`)](#10-health-apihealth)
+11. [Typy wspólne](#11-typy-wspólne)
 
 ---
 
@@ -666,6 +667,7 @@ Dodanie oferty to te same dwa kroki co przy CV: `/process` → `/save`. Wszystki
 | `salary_period` | enum | tak | `hour`, `month`, `year` |
 | `active_from` | data \| null | nie | początek publikacji: od dziś do 90 dni naprzód; brak oznacza publikację od razu po `/save` |
 | `expires_at` | data | tak | koniec publikacji: w przyszłości, po `active_from`, maks. 90 dni od początku publikacji |
+| `application_form` | lista | nie | pytania do kandydata, zob. [Formularz aplikacyjny](#formularz-aplikacyjny); domyślnie brak |
 
 Tytuł i opis są sprawdzane z blacklistą, a potem moderowane przez moduł AI. Odpowiedź może trwać do 120 s.
 
@@ -740,6 +742,47 @@ Pozostałe dane (tytuł, widełki, daty…) są brane ze szkicu. Oferta od razu 
 
 ---
 
+### `GET /api/employer/offers/matches/{offer_id}`: pasujący kandydaci
+
+**Dostęp:** pracodawca.
+**Parametry query:** `limit` (1–100, domyślnie 20).
+
+Najlepiej dopasowani kandydaci z aktywnym CV, którzy **nie aplikowali** na ofertę, od najwyższego wyniku. Tylko spełniający wymagania i z wynikiem powyżej progu modułu AI (domyślnie 0.4). Dane są anonimowe: bez nazwiska, kontaktu, pliku CV i identyfikatorów, bo kandydat nie zgodził się na udostępnienie ich tej firmie.
+
+**Odpowiedź `200`:** `MatchingCandidatesResponse`
+
+```json
+{
+  "pending": false,
+  "items": [
+    {
+      "final_score": 0.7312,
+      "required_score": 0.8123,
+      "required_coverage": 1.0,
+      "optional_score": 0.0,
+      "optional_coverage": 0.0,
+      "shared_categories": ["Information Technology (IT)"],
+      "matched_required": [
+        { "skill": "PostgreSQL", "best_cv_skill": "SQL", "similarity": 0.7841 }
+      ],
+      "matched_optional": [],
+      "cv_categories": ["Information Technology (IT)"],
+      "cv_experience": "3-5"
+    }
+  ]
+}
+```
+
+Znaczenie pól wyniku: zob. [szczegóły aplikacji](#get-apiemployerapplicationsapplication_id-szczegóły-aplikacji). `pending` równe `true` oznacza, że część wyników jest jeszcze liczona i warto zapytać ponownie. W odróżnieniu od aplikacji wyniki są bieżące, więc zmieniają się po edycji CV lub oferty.
+
+| Kod | Kiedy |
+|---|---|
+| 404 | firma nie ma takiej oferty |
+| 409 | moduł AI jeszcze kończy zapis oferty |
+| 502/503 (AI) | |
+
+---
+
 ### `PATCH /api/employer/offers/attributes/{offer_id}`: edycja oferty
 
 **Dostęp:** pracodawca.
@@ -755,6 +798,7 @@ Pozostałe dane (tytuł, widełki, daty…) są brane ze szkicu. Oferta od razu 
 | `skills_optional` | nie | może być `[]`; zastępuje listę opcjonalnych |
 | `experience` | czyści | `null`: oferta bez wymaganego doświadczenia |
 | `active_from` | nie | tylko przed startem publikacji |
+| `application_form` | nie | zastępuje cały [formularz](#formularz-aplikacyjny); `[]` usuwa pytania |
 
 - `expires_at` zmienia się przez [`/extend`](#put-apiemployeroffersextendoffer_id-przedłużenie-oferty), w tym endpointcie jest ignorowane.
 - Spójność (widełki, miasto) jest sprawdzana na ofercie po zmianie, więc można zmienić tylko jedno z pól.
@@ -889,7 +933,7 @@ Sortowanie: ze `skills` po trafności, bez nich od najnowszych.
 
 **Dostęp:** publiczny.
 
-**Odpowiedź `200`:** `OfferPublicResponse`: te same pola co pozycja wyszukiwania oraz `description` i `skills_optional`.
+**Odpowiedź `200`:** `OfferPublicResponse`: te same pola co pozycja wyszukiwania oraz `description`, `skills_optional` i [`application_form`](#formularz-aplikacyjny).
 
 | Kod | Kiedy |
 |---|---|
@@ -899,7 +943,204 @@ Sortowanie: ze `skills` po trafności, bez nich od najnowszych.
 
 ---
 
-## 8. Stałe (`/api/constants`)
+## 8. Aplikacje (`/api/applications`, `/api/employer/applications`)
+
+Pracodawca ustala pytania w polu [`application_form`](#formularz-aplikacyjny) oferty, a kandydat odpowiada na nie przy aplikowaniu. Na jedną ofertę można aplikować raz.
+
+| Status | Znaczenie |
+|---|---|
+| `submitted` | złożona, pracodawca jej jeszcze nie otworzył |
+| `in_review` | pracodawca otworzył szczegóły |
+| `accepted`, `rejected` | decyzja pracodawcy |
+
+### `POST /api/applications`: aplikowanie na ofertę
+
+**Dostęp:** kandydat + potwierdzony e-mail.
+**Body:** `application/json`, `ApplicationCreateRequest`
+
+```json
+{
+  "offer_id": "…",
+  "cv_id": "…",
+  "answers": {
+    "<id pytania tekstowego>": "Lubię Pythona",
+    "<id pytania o liczbę>": 3,
+    "<id pytania wielokrotnego wyboru>": ["polski", "angielski"]
+  }
+}
+```
+
+| Pole | Typ | Wymagane | Opis |
+|---|---|---|---|
+| `offer_id` | UUID | tak | widoczna oferta |
+| `cv_id` | UUID \| null | nie | brak: aktywne CV kandydata |
+| `answers` | obiekt | gdy są wymagane pytania | `id` pytania → odpowiedź w typie z [tabeli](#formularz-aplikacyjny) |
+
+**Odpowiedź `200`:** `CandidateApplicationResponse`
+
+```json
+{
+  "id": "…",
+  "offer_id": "…",
+  "offer_title": "Python Developer",
+  "company_name": "Firma Sp. z o.o.",
+  "status": "submitted",
+  "applied_at": "2026-12-15T15:00:00Z",
+  "status_changed_at": "2026-12-15T15:00:00Z",
+  "cv_id": "…",
+  "cv_filename": "cv_jan.pdf",
+  "answers": [
+    { "question_id": "…", "label": "Dlaczego chcesz u nas pracować?", "type": "long_text", "value": "Lubię Pythona" }
+  ]
+}
+```
+
+`answers` w odpowiedziach to lista z treścią pytań z chwili aplikowania. Pominięte pytanie opcjonalne ma `value: null`.
+
+| Kod | Kiedy |
+|---|---|
+| 404 | oferty nie ma albo nie jest widoczna (`Offer not found!`); kandydat nie ma takiego CV (`CV not found!`) |
+| 409 | kandydat już aplikował (`You have already applied for this offer!`); brak aktywnego CV; oferta lub CV zostały właśnie usunięte |
+| 422 | brak wymaganej odpowiedzi (`Answer is required: …`), zła wartość (`Invalid answer to '…': …!`), słowo z blacklisty |
+| 422 | odpowiedź na nieistniejące pytanie (`Application form has changed, reload the offer!`): trzeba ponownie pobrać ofertę |
+
+---
+
+### `GET /api/applications`: własne aplikacje
+
+**Dostęp:** kandydat.
+**Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000).
+
+Od najnowszych, także na oferty już niewidoczne.
+
+**Odpowiedź `200`:** `{"total": 3, "items": […]}`, pozycje jak w `CandidateApplicationResponse`, ale bez `cv_id`, `cv_filename` i `answers`.
+
+---
+
+### `GET /api/applications/{application_id}`: własna aplikacja
+
+**Dostęp:** kandydat.
+
+**Odpowiedź `200`:** `CandidateApplicationResponse`
+
+| Kod | Kiedy |
+|---|---|
+| 404 | kandydat nie ma takiej aplikacji |
+
+---
+
+### `GET /api/employer/applications/offer/{offer_id}`: aplikacje na ofertę
+
+**Dostęp:** pracodawca. Działa też dla ofert wygasłych i zamkniętych.
+**Parametry query:** `status` (filtr), `limit` (1–50, domyślnie 20), `offset` (0–10 000).
+
+Kolejność:
+
+1. kandydaci spełniający wymagania oferty, od najwyższego `match_score`,
+2. kandydaci niespełniający wymagań, od najwyższego `match_score`,
+3. aplikacje bez policzonego wyniku, od najnowszych.
+
+Pobranie listy nie zmienia statusów. `total` to liczba aplikacji po filtrze.
+
+Wynik liczy moduł AI w tle, zwykle kilka sekund po aplikowaniu, i potem się on nie zmienia. `meets_requirements` równe `false` oznacza, że kandydat ma za małe doświadczenie albo nie ma wspólnej kategorii z ofertą. Oba pola są `null`, dopóki wynik nie jest policzony.
+
+**Odpowiedź `200`:** `EmployerApplicationListResponse`
+
+```json
+{
+  "total": 1,
+  "items": [
+    {
+      "id": "…",
+      "offer_id": "…",
+      "first_name": "Jan",
+      "last_name": "Kowalski",
+      "status": "submitted",
+      "applied_at": "2026-12-15T15:00:00Z",
+      "status_changed_at": "2026-12-15T15:00:00Z",
+      "match_score": 0.7312,
+      "meets_requirements": true
+    }
+  ]
+}
+```
+
+| Kod | Kiedy |
+|---|---|
+| 404 | pracodawca nie ma firmy albo takiej oferty |
+
+---
+
+### `GET /api/employer/applications/{application_id}`: szczegóły aplikacji
+
+**Dostęp:** pracodawca.
+
+**Zmienia status `submitted` na `in_review`**, co widzi kandydat. Nie należy więc pobierać szczegółów z wyprzedzeniem, np. dla całej listy. Innych statusów nie rusza.
+
+**Odpowiedź `200`:** `EmployerApplicationResponse`: pola z listy oraz `offer_title`, `email`, `phone`, `cv_filename`, `answers` i `match`, czyli uzasadnienie dopasowania (`null`, dopóki wynik nie jest policzony):
+
+```json
+{
+  "passed": true,
+  "rejection_reasons": [],
+  "final_score": 0.7312,
+  "required_score": 0.8123,
+  "required_coverage": 1.0,
+  "optional_score": 0.0,
+  "optional_coverage": 0.0,
+  "shared_categories": ["Information Technology (IT)"],
+  "matched_required": [
+    { "skill": "PostgreSQL", "best_cv_skill": "SQL", "similarity": 0.7841 }
+  ],
+  "matched_optional": [
+    { "skill": "Kubernetes", "best_cv_skill": "Docker", "similarity": 0.5412 }
+  ]
+}
+```
+
+| Pole | Opis |
+|---|---|
+| `passed` | to samo co `meets_requirements` na liście |
+| `rejection_reasons` | `experience`: za małe doświadczenie, `category`: brak wspólnej kategorii |
+| `final_score` | to samo co `match_score`; zwykle 0–1, z premią za kategorie może przekroczyć 1 |
+| `required_coverage`, `optional_coverage` | jaka część skilli wymaganych / opcjonalnych jest pokryta przez CV (0–1) |
+| `required_score`, `optional_score` | średnie podobieństwo skilli pomnożone przez pokrycie |
+| `matched_required`, `matched_optional` | **każdy** skill oferty z najbliższym skillem z CV, także gdy podobieństwo jest za małe, żeby go pokryć |
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiej aplikacji na oferty tej firmy |
+
+---
+
+### `GET /api/employer/applications/{application_id}/cv`: plik CV
+
+**Dostęp:** pracodawca. Nie zmienia statusu.
+
+**Odpowiedź `200`:** plik `application/pdf` do pobrania, nie JSON. Wymaga nagłówka `Authorization`, więc zwykły link nie wystarczy.
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiej aplikacji albo pliku (`CV file not found!`) |
+| 503 | magazyn plików niedostępny |
+
+---
+
+### `PUT /api/employer/applications/{application_id}/status`: zmiana statusu
+
+**Dostęp:** pracodawca.
+**Body:** `{ "status": "accepted" }`: `in_review`, `accepted` albo `rejected`. Decyzję można zmienić, ale do `submitted` nie da się wrócić.
+
+**Odpowiedź `200`:** `EmployerApplicationResponse`
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiej aplikacji na oferty tej firmy |
+| 422 | niedozwolony status |
+
+---
+
+## 9. Stałe (`/api/constants`)
 
 Wartości do budowania formularzy i walidacji po stronie frontendu. Wszystkie endpointy są publiczne i podlegają tylko limitowi ogólnemu (100 / minutę). `/api/constants` i `/api/constants/attributes` mają nagłówek `Cache-Control` (10 minut), więc przeglądarka nie musi pytać o nie na każdej stronie.
 
@@ -930,7 +1171,14 @@ Wartości do budowania formularzy i walidacji po stronie frontendu. Wszystkie en
   "offer_reopen_window_days": 30,
   "offer_search_max_limit": 50,
   "offer_search_max_offset": 10000,
-  "city_search_max_length": 40
+  "city_search_max_length": 40,
+  "application_question_types": ["short_text", "long_text", "number", "boolean", "single_choice", "multi_choice"],
+  "application_max_questions": 20,
+  "application_question_max_length": 300,
+  "application_max_options": 20,
+  "application_option_max_length": 100,
+  "application_short_text_max_length": 500,
+  "application_long_text_max_length": 5000
 }
 ```
 
@@ -984,7 +1232,7 @@ Ta sama nazwa może wystąpić kilka razy, w różnych województwach. W profilu
 
 ---
 
-## 9. Health (`/api/health`)
+## 10. Health (`/api/health`)
 
 ### `GET /api/health`: stan aplikacji i usług
 
@@ -1013,7 +1261,7 @@ Wartości `checks.*`: `"ok"`, `"timeout"` albo `"error: <opis>"`.
 
 ---
 
-## 10. Typy wspólne
+## 11. Typy wspólne
 
 ### `UserResponse`
 
@@ -1047,11 +1295,42 @@ Wartości `checks.*`: `"ok"`, `"timeout"` albo `"error: <opis>"`.
   "status": "active",
   "active_from": "2026-12-20T07:00:00Z",
   "expires_at": "2027-01-31T22:59:00Z",
-  "created_at": "2026-12-15T15:00:00Z"
+  "created_at": "2026-12-15T15:00:00Z",
+  "application_form": []
 }
 ```
 
 `status`: `active` albo `closed` (`draft` istnieje w modelu, ale nie jest używany). Wygasła i zaplanowana oferta też ma status `active`, o widoczności decydują daty.
+
+### Formularz aplikacyjny
+
+Pole `application_form` oferty: lista maks. 20 pytań do kandydata, w kolejności wyświetlania.
+
+```json
+[
+  { "id": "…", "label": "Dlaczego chcesz u nas pracować?", "type": "long_text", "required": true, "options": [] },
+  { "id": "…", "label": "Języki", "type": "multi_choice", "required": false, "options": ["polski", "angielski"] }
+]
+```
+
+| Pole | Wymagane | Opis |
+|---|---|---|
+| `id` | nie | nadaje je backend; przy edycji warto odesłać dotychczasowe (1–36 znaków: litery, cyfry, `_`, `-`) |
+| `label` | tak | treść pytania, 1–300 znaków, sprawdzana z blacklistą |
+| `type` | tak | zob. niżej |
+| `required` | nie | domyślnie `true` |
+| `options` | dla pytań wyboru | 2–20 różnych opcji po 1–100 znaków; dla innych typów niedozwolone |
+
+| `type` | Odpowiedź kandydata |
+|---|---|
+| `short_text` | tekst do 500 znaków |
+| `long_text` | tekst do 5000 znaków |
+| `number` | liczba (nie napis) |
+| `boolean` | `true` albo `false`; przy wymaganym pytaniu `false` też jest odpowiedzią |
+| `single_choice` | jedna z opcji |
+| `multi_choice` | lista opcji bez powtórzeń |
+
+Formularz można zmieniać także po pierwszych aplikacjach: złożone aplikacje zachowują pytania, na które odpowiadał kandydat.
 
 ### Atrybuty CV i ofert
 

@@ -94,6 +94,8 @@ def fake_ai_module_client() -> Iterator[MagicMock]:
     ai_module_client.get_offer_attributes = AsyncMock(return_value={})
     ai_module_client.update_offer_attributes = AsyncMock(return_value={})
     ai_module_client.set_offer_inactive = AsyncMock()
+    ai_module_client.get_offer_matches = AsyncMock(return_value={"pending": False, "matches": []})
+    ai_module_client.score_cv = AsyncMock(return_value={})
     ai_module_client.set_offer_period = AsyncMock()
     ai_module_client.delete_offer = AsyncMock()
     ai_module_client.delete_all_offers = AsyncMock()

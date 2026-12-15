@@ -9,9 +9,11 @@ from app.api.routes import (
     auth,
     constants,
     employer_accounts,
+    employer_applications,
     employer_offers,
     health,
     user_accounts,
+    user_applications,
     user_cvs,
     user_offers,
 )
@@ -110,6 +112,18 @@ app.include_router(
     dependencies=_rate_limited,
 )
 app.include_router(user_cvs.router, prefix="/api/cvs", tags=["CVs"], dependencies=_rate_limited)
+app.include_router(
+    user_applications.router,
+    prefix="/api/applications",
+    tags=["Applications"],
+    dependencies=_rate_limited,
+)
+app.include_router(
+    employer_applications.router,
+    prefix="/api/employer/applications",
+    tags=["Employer applications"],
+    dependencies=_rate_limited,
+)
 app.include_router(
     constants.router, prefix="/api/constants", tags=["Constants"], dependencies=_rate_limited
 )

@@ -26,12 +26,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.ai_module import AIModuleClient, AIServiceResponseError
-from app.models.domain import CompanyEntity, JobOfferEntity, JobOfferStatus, OutboxKind, WorkMode
+from app.models.domain import (
+    ApplicationEntity,
+    CompanyEntity,
+    JobOfferEntity,
+    JobOfferStatus,
+    OutboxKind,
+    WorkMode,
+)
 from app.models.schemas import (
     JobOfferCreateRequest,
     JobOfferDetailsResponse,
     JobOfferResponse,
     JobOfferUpdateRequest,
+    MatchingCandidatesResponse,
     OfferDraftResponse,
     OfferExtendRequest,
     OfferSaveRequest,
@@ -40,6 +48,7 @@ from app.models.schemas import (
 )
 from app.resources.constants import (
     OFFER_DRAFT_TTL_SECONDS,
+    OFFER_MATCHES_MAX_EXCLUSIONS,
     OFFER_MAX_DURATION_DAYS,
     OFFER_REOPEN_WINDOW_DAYS,
 )
@@ -286,6 +295,33 @@ async def get_offer_details(
     return _details_response(offer, attributes)
 
 
+async def list_matching_candidates(
+    db: AsyncSession,
+    company: CompanyEntity,
+    offer_id: UUID,
+    limit: int,
+    ai_module_client: AIModuleClient,
+) -> MatchingCandidatesResponse:
+    """Zwraca anonimowo kandydatów pasujących do oferty, którzy na nią nie aplikowali.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty, 409, gdy moduł AI jeszcze
+            jej nie zapisał, 502/503, gdy moduł AI nie działa.
+    """
+    offer = await _get_offer(db, company, offer_id)
+    applicants = await db.scalars(
+        select(ApplicationEntity.candidate_id)
+        .where(ApplicationEntity.offer_id == offer.id)
+        .limit(OFFER_MATCHES_MAX_EXCLUSIONS)
+    )
+    with ai_errors("Offer", missing_is_pending=True):
+        result = await ai_module_client.get_offer_matches(
+            company.id, offer.id, limit=limit, exclude_user_uuids=list(applicants)
+        )
+    # Schemat pomija identyfikatory kandydatów zwracane przez moduł AI.
+    return MatchingCandidatesResponse(pending=result["pending"], items=result["matches"])
+
+
 async def update_offer(
     db: AsyncSession,
     company: CompanyEntity,
@@ -313,6 +349,9 @@ async def update_offer(
     """
     offer = await _get_offer(db, company, offer_id)
     changes = body.model_dump(exclude_unset=True)
+    if body.application_form is not None:
+        # ``exclude_unset`` pomija też wartości domyślne pytań, w tym nadane im ``id``.
+        changes["application_form"] = [q.model_dump() for q in body.application_form]
     old_active_from = offer.active_from
 
     if "active_from" in changes:

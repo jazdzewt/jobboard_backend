@@ -13,7 +13,6 @@ Zostało:
 - Strona frontendu /verify-email: czyta token z adresu (po #token=) i wysyła go
   w POST /api/auth/verify-email. Potwierdzać przyciskiem, a nie od razu po otwarciu
   strony: skanery poczty otwierają linki i część z nich wykonuje też JavaScript.
-- Aplikowanie na oferty (gdy powstanie): też wymagać verified_email=True.
 - Konta nigdy niepotwierdzone zostają w bazie i zajmują e-mail (właściciel adresu może
   przejąć konto resetem hasła). Ewentualnie usuwać je po np. 30 dniach.
 

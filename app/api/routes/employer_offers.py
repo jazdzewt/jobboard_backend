@@ -1,8 +1,9 @@
 """Endpointy ofert pracy pracodawcy: przetworzenie treści przez moduł AI, zapis, edycja, przedłużanie, zamykanie i usuwanie."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,14 +18,17 @@ from app.dependencies import (
 )
 from app.models.domain import UserEntity, UserRole
 from app.models.schemas import (
+    ApplicationQuestion,
     JobOfferCreateRequest,
     JobOfferDetailsResponse,
     JobOfferResponse,
     JobOfferUpdateRequest,
+    MatchingCandidatesResponse,
     OfferDraftResponse,
     OfferExtendRequest,
     OfferSaveRequest,
 )
+from app.resources.constants import OFFER_MATCHES_DEFAULT_LIMIT, OFFER_MATCHES_MAX_LIMIT
 from app.security.rate_limit import ai_module_rate_limit
 from app.services import employer_offers as offer_service
 from app.services.companies import get_own_company
@@ -34,6 +38,13 @@ router = APIRouter()
 
 _employer = require_role(UserRole.EMPLOYER)
 _verified_employer = require_role(UserRole.EMPLOYER, verified_email=True)
+
+
+def _validate_form(form: list[ApplicationQuestion], blacklist_validator: InputValidator) -> None:
+    """Sprawdza z blacklistą treść pytań i opcji formularza aplikacyjnego."""
+    for question in form:
+        for text in (question.label, *question.options):
+            validate_text(text, blacklist_validator)
 
 
 @router.post(
@@ -66,6 +77,7 @@ async def process_offer(
     """
     validate_text(body.title, blacklist_validator)
     validate_text(body.description, blacklist_validator)
+    _validate_form(body.application_form, blacklist_validator)
 
     company = await get_own_company(db, user)
 
@@ -125,6 +137,35 @@ async def get_offer(
     return await offer_service.get_offer_details(db, company, offer_id, ai_module_client)
 
 
+@router.get(
+    "/matches/{offer_id}",
+    response_model=MatchingCandidatesResponse,
+    summary="Kandydaci pasujący do własnej oferty (anonimowo)",
+)
+async def get_matching_candidates(
+    offer_id: UUID,
+    limit: Annotated[int, Query(ge=1, le=OFFER_MATCHES_MAX_LIMIT)] = OFFER_MATCHES_DEFAULT_LIMIT,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Zwraca najlepiej dopasowanych kandydatów, którzy nie aplikowali na ofertę.
+
+    Tylko wynik z uzasadnieniem, kategorie i doświadczenie, bez danych osobowych
+    i identyfikatorów. Kandydaci, którzy aplikowali, są w ``/api/employer/applications``.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
+            oferty w firmie, 409, gdy moduł AI jeszcze kończy zapis oferty, 502/503,
+            gdy moduł AI nie działa.
+    """
+    company = await get_own_company(db, user)
+
+    return await offer_service.list_matching_candidates(
+        db, company, offer_id, limit, ai_module_client
+    )
+
+
 @router.patch(
     "/attributes/{offer_id}",
     response_model=JobOfferDetailsResponse,
@@ -156,6 +197,7 @@ async def update_offer(
     for text in (body.title, body.description):
         if text:
             validate_text(text, blacklist_validator)
+    _validate_form(body.application_form or [], blacklist_validator)
 
     company = await get_own_company(db, user)
 

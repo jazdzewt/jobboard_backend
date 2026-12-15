@@ -2,21 +2,28 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
-from uuid import UUID
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
     StringConstraints,
     model_validator,
 )
 
 from app.models.domain import (
+    ApplicationQuestionType,
+    ApplicationStatus,
     ContractType,
     JobOfferStatus,
     SalaryPeriod,
@@ -24,6 +31,13 @@ from app.models.domain import (
     WorkMode,
 )
 from app.resources.constants import (
+    APPLICATION_LIST_DEFAULT_LIMIT,
+    APPLICATION_LIST_MAX_LIMIT,
+    APPLICATION_LIST_MAX_OFFSET,
+    APPLICATION_MAX_OPTIONS,
+    APPLICATION_MAX_QUESTIONS,
+    APPLICATION_OPTION_MAX_LENGTH,
+    APPLICATION_QUESTION_MAX_LENGTH,
     CANDIDATE_NAME_MAX_LENGTH,
     CITY_MAX_LENGTH,
     COMPANY_DESCRIPTION_MAX_LENGTH,
@@ -283,6 +297,14 @@ class ConstantsResponse(BaseModel):
     offer_search_max_offset: int
     city_search_max_length: int
 
+    application_question_types: list[ApplicationQuestionType]
+    application_max_questions: int
+    application_question_max_length: int
+    application_max_options: int
+    application_option_max_length: int
+    application_short_text_max_length: int
+    application_long_text_max_length: int
+
 
 class AttributeConstantsResponse(BaseModel):
     """Listy i limity atrybutów CV i ofert z modułu AI (``GET /api/constants/attributes``)."""
@@ -407,6 +429,64 @@ class CVAttributesUpdateRequest(BaseModel):
         return self
 
 
+_CHOICE_TYPES = (ApplicationQuestionType.SINGLE_CHOICE, ApplicationQuestionType.MULTI_CHOICE)
+
+QuestionLabel = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=APPLICATION_QUESTION_MAX_LENGTH
+    ),
+]
+QuestionOption = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=APPLICATION_OPTION_MAX_LENGTH
+    ),
+]
+
+
+class ApplicationQuestion(BaseModel):
+    """Pytanie w formularzu aplikacyjnym oferty.
+
+    ``options`` podaje się tylko (i zawsze) dla pytań wyboru. ``id`` można pominąć,
+    wtedy nadaje je backend; przy edycji formularza warto odesłać dotychczasowe.
+    """
+
+    id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,36}$")] = Field(
+        default_factory=lambda: str(uuid4())
+    )
+    label: QuestionLabel
+    type: ApplicationQuestionType
+    required: bool = True
+    options: list[QuestionOption] = Field(default=[], max_length=APPLICATION_MAX_OPTIONS)
+
+    @model_validator(mode="after")
+    def _check_options(self) -> "ApplicationQuestion":
+        if self.type not in _CHOICE_TYPES:
+            if self.options:
+                raise ValueError("options are allowed only for choice questions")
+        elif len(self.options) < 2:
+            raise ValueError("choice question needs at least 2 options")
+        elif len(set(self.options)) != len(self.options):
+            raise ValueError("options must be unique")
+        return self
+
+
+def _unique_question_ids(questions: list[ApplicationQuestion]) -> list[ApplicationQuestion]:
+    if len({question.id for question in questions}) != len(questions):
+        raise ValueError("question ids must be unique")
+    return questions
+
+
+ApplicationForm = Annotated[
+    list[ApplicationQuestion],
+    Field(max_length=APPLICATION_MAX_QUESTIONS),
+    AfterValidator(_unique_question_ids),
+]
+# W bazie formularz bez pytań może być ``NULL``.
+StoredApplicationForm = Annotated[list[ApplicationQuestion], BeforeValidator(lambda v: v or [])]
+
+
 class JobOfferCreateRequest(BaseModel):
     """Dane nowej oferty pracy (``POST /api/employer/offers/process``).
 
@@ -432,6 +512,7 @@ class JobOfferCreateRequest(BaseModel):
     salary_period: SalaryPeriod
     active_from: AwareDatetime | None = None
     expires_at: AwareDatetime
+    application_form: ApplicationForm = []
 
     @model_validator(mode="after")
     def _check_consistency(self) -> "JobOfferCreateRequest":
@@ -460,6 +541,9 @@ class JobOfferUpdateRequest(BaseModel):
     ``active_from`` można przesunąć tylko w ofercie, która jeszcze nie wystartowała
     (reguły jak przy dodawaniu, a obecne ``expires_at`` musi dalej pasować).
     ``expires_at`` zmienia się przez ``/extend``.
+
+    ``application_form`` zastępuje cały formularz (``[]`` usuwa pytania). Złożone już
+    aplikacje zachowują pytania, na które odpowiadał kandydat.
     """
 
     title: OfferTitle | None = None
@@ -482,6 +566,7 @@ class JobOfferUpdateRequest(BaseModel):
     )
     experience: AIAttribute | None = None
     active_from: AwareDatetime | None = None
+    application_form: ApplicationForm | None = None
 
     @model_validator(mode="after")
     def _required_fields_not_null(self) -> "JobOfferUpdateRequest":
@@ -500,6 +585,7 @@ class JobOfferUpdateRequest(BaseModel):
                 "skills_required",
                 "skills_optional",
                 "active_from",
+                "application_form",
             ),
         )
         return self
@@ -536,6 +622,7 @@ class JobOfferResponse(BaseModel):
     active_from: datetime
     expires_at: datetime
     created_at: datetime
+    application_form: StoredApplicationForm
 
 
 class OfferDraftResponse(BaseModel):
@@ -641,3 +728,163 @@ class OfferPublicResponse(OfferSearchItem):
 
     description: str
     skills_optional: list[str]
+    # Pytania, na które kandydat odpowiada przy aplikowaniu (``POST /api/applications``).
+    application_form: StoredApplicationForm
+
+
+# Typy ścisłe, żeby np. ``true`` nie stało się liczbą 1; zgodność z pytaniem sprawdza serwis.
+AnswerValue = StrictBool | StrictInt | StrictFloat | StrictStr | list[StrictStr]
+
+
+class ApplicationCreateRequest(BaseModel):
+    """Aplikacja na ofertę.
+
+    ``answers`` to odpowiedzi na pytania z ``application_form`` oferty: ``id`` pytania
+    i wartość zgodna z jego typem. Bez ``cv_id`` wysyłane jest aktywne CV kandydata.
+    """
+
+    offer_id: UUID
+    cv_id: UUID | None = None
+    answers: dict[str, AnswerValue | None] = Field(default={}, max_length=APPLICATION_MAX_QUESTIONS)
+
+
+class ApplicationAnswer(BaseModel):
+    """Pytanie w brzmieniu z chwili aplikowania i odpowiedź (``None``: pominięte)."""
+
+    question_id: str
+    label: str
+    type: ApplicationQuestionType
+    value: AnswerValue | None
+
+
+class PageParams(BaseModel):
+    """Stronicowanie list aplikacji."""
+
+    limit: int = Field(default=APPLICATION_LIST_DEFAULT_LIMIT, ge=1, le=APPLICATION_LIST_MAX_LIMIT)
+    offset: int = Field(default=0, ge=0, le=APPLICATION_LIST_MAX_OFFSET)
+
+
+class EmployerApplicationListParams(PageParams):
+    """Stronicowanie i filtr listy aplikacji na ofertę."""
+
+    status: ApplicationStatus | None = None
+
+
+class CandidateApplicationItem(BaseModel):
+    """Własna aplikacja kandydata na liście."""
+
+    id: UUID
+    offer_id: UUID
+    offer_title: str
+    company_name: str
+    status: ApplicationStatus
+    applied_at: datetime
+    status_changed_at: datetime
+
+
+class CandidateApplicationListResponse(BaseModel):
+    """Strona własnych aplikacji kandydata."""
+
+    total: int
+    items: list[CandidateApplicationItem]
+
+
+class CandidateApplicationResponse(CandidateApplicationItem):
+    """Własna aplikacja kandydata z wysłanym CV i odpowiedziami."""
+
+    cv_id: UUID
+    cv_filename: str
+    answers: list[ApplicationAnswer]
+
+
+class SkillMatch(BaseModel):
+    """Skill z oferty i najbardziej podobny do niego skill z CV."""
+
+    skill: str
+    best_cv_skill: str
+    # Podobieństwo (zwykle 0-1); o tym, czy skill jest pokryty, decyduje próg w module AI.
+    similarity: float
+
+
+class MatchScores(BaseModel):
+    """Wynik dopasowania CV do oferty z uzasadnieniem, policzony przez moduł AI."""
+
+    final_score: float
+    required_score: float
+    required_coverage: float
+    optional_score: float
+    optional_coverage: float
+    shared_categories: list[str]
+    matched_required: list[SkillMatch]
+    matched_optional: list[SkillMatch]
+
+
+class ApplicationMatch(MatchScores):
+    """Wynik dopasowania CV z aplikacji, także gdy nie spełnia ono wymagań oferty."""
+
+    # Czy CV spełnia wymagane doświadczenie i ma wspólną kategorię z ofertą.
+    passed: bool
+    # ``experience`` i/lub ``category``; puste, gdy ``passed``.
+    rejection_reasons: list[str]
+
+
+class MatchingCandidate(MatchScores):
+    """Anonimowy kandydat pasujący do oferty.
+
+    Nie dodawać tu identyfikatorów ani danych osobowych: kandydat nie aplikował na tę
+    ofertę, więc nie zgodził się na udostępnienie ich firmie.
+    """
+
+    cv_categories: list[str]
+    cv_experience: str | None
+
+
+class MatchingCandidatesResponse(BaseModel):
+    """Kandydaci pasujący do oferty, od najlepszego wyniku."""
+
+    # Dla części kandydatów wynik jest jeszcze liczony; warto zapytać ponownie.
+    pending: bool
+    items: list[MatchingCandidate]
+
+
+class EmployerApplicationItem(BaseModel):
+    """Aplikacja na liście pracodawcy.
+
+    ``match_score`` i ``meets_requirements`` są ``None``, dopóki wynik nie jest policzony.
+    """
+
+    id: UUID
+    offer_id: UUID
+    first_name: str
+    last_name: str
+    status: ApplicationStatus
+    applied_at: datetime
+    status_changed_at: datetime
+    match_score: float | None
+    meets_requirements: bool | None
+
+
+class EmployerApplicationListResponse(BaseModel):
+    """Strona aplikacji na ofertę."""
+
+    total: int
+    items: list[EmployerApplicationItem]
+
+
+class EmployerApplicationResponse(EmployerApplicationItem):
+    """Szczegóły aplikacji dla pracodawcy. Plik CV pobiera się osobno (``GET .../cv``)."""
+
+    offer_title: str
+    email: str
+    phone: str | None
+    cv_filename: str
+    answers: list[ApplicationAnswer]
+    match: ApplicationMatch | None
+
+
+class ApplicationStatusUpdateRequest(BaseModel):
+    """Nowy status aplikacji; do ``submitted`` nie da się wrócić."""
+
+    status: Literal[
+        ApplicationStatus.IN_REVIEW, ApplicationStatus.REJECTED, ApplicationStatus.ACCEPTED
+    ]

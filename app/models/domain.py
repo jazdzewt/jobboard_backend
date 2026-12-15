@@ -81,6 +81,17 @@ class ApplicationStatus(StrEnum):
     ACCEPTED = "accepted"
 
 
+class ApplicationQuestionType(StrEnum):
+    """Rodzaj pytania w formularzu aplikacyjnym oferty."""
+
+    SHORT_TEXT = "short_text"
+    LONG_TEXT = "long_text"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+    SINGLE_CHOICE = "single_choice"
+    MULTI_CHOICE = "multi_choice"
+
+
 class OutboxKind(StrEnum):
     """Co trzeba zsynchronizować (zob. ``app.workers.outbox_worker``)."""
 
@@ -91,6 +102,7 @@ class OutboxKind(StrEnum):
     CANDIDATE = "candidate"
     PASSWORD_RESET_EMAIL = "password_reset_email"
     EMAIL_VERIFICATION = "email_verification"
+    APPLICATION_MATCH = "application_match"
 
 
 def _enum_column(enum_cls: type[StrEnum], name: str) -> Enum:
@@ -349,8 +361,9 @@ class JobOfferEntity(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    # Dodatkowe pytania formularza aplikacyjnego definiowane przez pracodawcę.
-    application_form: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Dodatkowe pytania formularza aplikacyjnego definiowane przez pracodawcę
+    # (lista ``ApplicationQuestion``).
+    application_form: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -372,7 +385,7 @@ class ApplicationEntity(Base):
 
     Kandydat może zaaplikować na daną ofertę tylko raz (FR-15). ``cv_file_id``
     wskazuje CV wysłane z aplikacją, a ``match_score`` to wynik dopasowania
-    z modułu AI zapisany w chwili aplikowania.
+    z modułu AI, policzony w tle zaraz po aplikowaniu i potem już niezmieniany.
     """
 
     __tablename__ = "applications"
@@ -400,9 +413,13 @@ class ApplicationEntity(Base):
         default=ApplicationStatus.SUBMITTED,
         server_default=ApplicationStatus.SUBMITTED.value,
     )
-    # Odpowiedzi na pytania z ``JobOfferEntity.application_form``.
-    answers: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Odpowiedzi razem z treścią pytań z chwili aplikowania (lista ``ApplicationAnswer``),
+    # więc późniejsza zmiana ``JobOfferEntity.application_form`` ich nie zmienia.
+    answers: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    # ``None``, dopóki outbox nie pobierze wyniku (albo gdy CV nie da się ocenić).
     match_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Uzasadnienie wyniku (``ApplicationMatch``).
+    match_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     applied_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

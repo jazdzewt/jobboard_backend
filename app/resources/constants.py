@@ -46,6 +46,30 @@ OFFER_SEARCH_MAX_LIMIT = 50
 # Najdalsze przesunięcie wyników; tyle samo co SEARCH_MAX_OFFSET w module AI.
 OFFER_SEARCH_MAX_OFFSET = 10_000
 
+# --- Aplikacje na oferty (zob. app.services.applications) ---
+
+# Pytania pracodawcy w formularzu aplikacyjnym oferty.
+APPLICATION_MAX_QUESTIONS = 20
+APPLICATION_QUESTION_MAX_LENGTH = 300
+APPLICATION_MAX_OPTIONS = 20
+APPLICATION_OPTION_MAX_LENGTH = 100
+# Odpowiedzi kandydata.
+APPLICATION_SHORT_TEXT_MAX_LENGTH = 500
+APPLICATION_LONG_TEXT_MAX_LENGTH = 5000
+APPLICATION_NUMBER_MAX = 10**12
+
+APPLICATION_LIST_DEFAULT_LIMIT = 20
+APPLICATION_LIST_MAX_LIMIT = 50
+APPLICATION_LIST_MAX_OFFSET = 10_000
+
+# --- Kandydaci dopasowani do oferty (GET /api/employer/offers/matches/{offer_id}) ---
+
+OFFER_MATCHES_DEFAULT_LIMIT = 20
+# Tyle samo co największy limit /matches w module AI.
+OFFER_MATCHES_MAX_LIMIT = 100
+# Tyle samo co MAX_MATCH_EXCLUSIONS w module AI.
+OFFER_MATCHES_MAX_EXCLUSIONS = 10_000
+
 # --- Miasta (zob. app.services.cities) ---
 
 # Preferowane miasto kandydata; tyle samo co kolumna ``candidate_profiles.preferred_city``.
