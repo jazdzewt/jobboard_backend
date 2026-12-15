@@ -37,7 +37,7 @@ class AIServiceResponseError(AIServiceError):
 
 
 class AIModuleClient:
-    """Wywołania endpointów ``/cvs`` i ``/offers`` modułu AI.
+    """Wywołania endpointów modułu AI.
 
     Każdy błąd połączenia jest zamieniany na ``AIServiceError``, a odpowiedź
     z błędem na ``AIServiceResponseError``, żeby reszta aplikacji nie zależała od ``httpx``.
@@ -61,6 +61,15 @@ class AIModuleClient:
             detail = body.get("detail") if isinstance(body, dict) else None
             raise AIServiceResponseError(response.status_code, detail or response.reason_phrase)
         return body
+
+    async def get_constants(self) -> dict[str, Any]:
+        """Pobiera listy i limity atrybutów CV i ofert (``GET /constants``).
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy odpowiedział błędem.
+        """
+        return await self._request("GET", "/constants")
 
     async def process_cv(
         self, user_uuid: UUID, file_uuid: UUID, filename: str, data: bytes

@@ -255,6 +255,47 @@ class CityResponse(BaseModel):
     voivodeship: str
 
 
+class ConstantsResponse(BaseModel):
+    """Limity i listy wartości sprawdzane przez backend (``GET /api/constants``)."""
+
+    password_min_length: int
+    password_max_length: int
+
+    candidate_name_max_length: int
+    company_name_max_length: int
+    company_description_max_length: int
+    max_logo_bytes: int
+    allowed_logo_content_types: list[str]
+
+    max_cv_bytes: int
+
+    work_modes: list[WorkMode]
+    contract_types: list[ContractType]
+    salary_periods: list[SalaryPeriod]
+    offer_title_max_length: int
+    offer_description_max_length: int
+    offer_salary_max: int
+    offer_max_duration_days: int
+    offer_max_start_delay_days: int
+    offer_reopen_window_days: int
+
+    offer_search_max_limit: int
+    offer_search_max_offset: int
+    city_search_max_length: int
+
+
+class AttributeConstantsResponse(BaseModel):
+    """Listy i limity atrybutów CV i ofert z modułu AI (``GET /api/constants/attributes``)."""
+
+    job_categories: list[str]
+    max_job_categories: int
+    # Od najniższego poziomu.
+    experience_levels: list[str]
+    # W ofercie: skille wymagane i opcjonalne łącznie.
+    max_skills: int
+    max_skill_length: int
+
+
 class CVDraftResponse(BaseModel):
     """Atrybuty wyciągnięte z CV przez moduł AI, do sprawdzenia i poprawy przez kandydata.
 
@@ -273,7 +314,7 @@ class CVSaveRequest(BaseModel):
     """Zatwierdzone (ewentualnie poprawione) atrybuty szkicu CV.
 
     Dozwolone kategorie i poziomy doświadczenia oraz limity skilli sprawdza moduł AI
-    (zob. ``GET /constants/...`` w module AI).
+    (zob. ``GET /constants`` w module AI).
     """
 
     file_uuid: UUID
@@ -516,7 +557,7 @@ class OfferSaveRequest(BaseModel):
     """Zatwierdzone (ewentualnie poprawione) atrybuty szkicu oferty.
 
     Dozwolone kategorie i poziomy doświadczenia oraz limity skilli sprawdza moduł AI
-    (zob. ``GET /constants/...`` w module AI). ``experience: null`` oznacza ofertę
+    (zob. ``GET /constants`` w module AI). ``experience: null`` oznacza ofertę
     bez wymaganego doświadczenia.
     """
 
@@ -540,7 +581,7 @@ class OfferSearchParams(BaseModel):
     """Filtry wyszukiwania ofert (``GET /api/offers/search``); wszystkie są opcjonalne.
 
     Wszystkie filtry stosuje wyszukiwarka modułu AI: skille rozmyto, dozwolone kategorie
-    i poziomy zob. ``GET /constants/...`` w module AI, a tryb pracy, miasto, umowę
+    i poziomy zob. ``GET /constants`` w module AI, a tryb pracy, miasto, umowę
     i wynagrodzenie na kopii pól ofert z backendu. ``salary_min`` zwraca oferty, których górna
     granica widełek jest co najmniej taka, i wymaga ``salary_period`` (stawek godzinowych
     i miesięcznych nie da się porównać). ``city`` nie obejmuje ofert zdalnych bez miasta.

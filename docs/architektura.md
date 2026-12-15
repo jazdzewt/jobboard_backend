@@ -1,0 +1,484 @@
+# JobBoard backend – architektura i przepływy danych
+
+Moduł biznesowy JobBoard. Odpowiada za konta kandydatów i pracodawców, logowanie, profile firm, pliki CV, oferty pracy i ich publiczne wyszukiwanie. Analizę treści (atrybuty CV i ofert, moderacja, dopasowania, wyszukiwarka) wykonuje osobny **moduł AI** (repozytorium `jobboard`), z którym backend rozmawia po HTTP.
+
+**Stack:** FastAPI, SQLAlchemy (async) + PostgreSQL, Redis (limity żądań i szkice), SeaweedFS przez API S3 (pliki CV), ClamAV (antywirus), SMTP (poczta), JWT + Argon2 (logowanie).
+
+---
+
+## 1. Struktura projektu
+
+```
+jobboard_backend/
+├── app/
+│   ├── main.py                  # Punkt wejścia FastAPI, lifespan, rejestracja routerów
+│   ├── config.py                # Ustawienia (pydantic-settings, czyta .env)
+│   ├── database.py              # Silnik async, sesje, Base, init_db()
+│   ├── dependencies.py          # Zasoby z app.state, get_current_user, require_role
+│   ├── api/
+│   │   ├── validation.py        # Blacklista, typ i rozmiar plików, antywirus
+│   │   └── routes/
+│   │       ├── auth.py          # /api/auth – logowanie, hasła, potwierdzanie e-maila
+│   │       ├── user_accounts.py # /api/accounts – konto i profil kandydata
+│   │       ├── employer_accounts.py # /api/employer/accounts – konto pracodawcy, firma, logo
+│   │       ├── user_cvs.py      # /api/cvs – CV kandydata
+│   │       ├── employer_offers.py # /api/employer/offers – oferty pracodawcy
+│   │       ├── user_offers.py   # /api/offers – publiczne wyszukiwanie i podgląd
+│   │       ├── constants.py     # /api/constants – limity, listy wartości, miasta
+│   │       └── health.py        # /api/health – stan zależności
+│   ├── clients/                 # Klienci usług zewnętrznych
+│   │   ├── ai_module.py         # Moduł AI (httpx)
+│   │   ├── antivirus.py         # ClamAV (protokół clamd po TCP)
+│   │   ├── mail.py              # SMTP (aiosmtplib)
+│   │   └── storage.py           # Magazyn plików S3 (aiobotocore)
+│   ├── models/
+│   │   ├── domain.py            # Modele SQLAlchemy (tabele)
+│   │   └── schemas.py           # Modele Pydantic (żądania i odpowiedzi API)
+│   ├── security/
+│   │   ├── passwords.py         # Hashowanie haseł (Argon2)
+│   │   ├── tokens.py            # Tokeny JWT: dostęp, reset hasła, potwierdzenie e-maila
+│   │   └── rate_limit.py        # Limity żądań i bany IP
+│   ├── services/                # Logika biznesowa, wywoływana przez routery
+│   │   ├── accounts.py          # Wspólne zakładanie i usuwanie kont
+│   │   ├── candidates.py, companies.py  # Profile i usuwanie kont danej roli
+│   │   ├── passwords.py, email_verification.py, mails.py
+│   │   ├── cvs.py               # CV: process, save, atrybuty, usuwanie
+│   │   ├── employer_offers.py   # Oferty: process, save, edycja, przedłużanie, zamykanie
+│   │   ├── offer_search.py      # Publiczne wyszukiwanie i podgląd
+│   │   ├── outbox.py            # Dodawanie wpisów do outboxa
+│   │   ├── ai_errors.py         # Błędy modułu AI → odpowiedzi HTTP
+│   │   ├── ai_constants.py      # Stałe z modułu AI z cache w Redisie
+│   │   └── cities.py            # Lista miast i podpowiedzi
+│   ├── validators/              # Blacklista słów za interfejsem base.py
+│   ├── workers/
+│   │   └── outbox_worker.py     # Pętla w tle: synchronizacja i maile
+│   └── resources/
+│       ├── constants.py         # Limity, czasy życia, progi
+│       ├── cities_pl.txt        # Miasta: nazwa;województwo;ludność
+│       └── blacklist.txt        # Zakazane słowa (obecnie pusta)
+├── docs/                        # Ta dokumentacja, api.md i uruchomienie.md
+├── tests/                       # Testy bez kontenerów (usługi podmieniane na atrapy)
+├── docker-compose.yml           # PostgreSQL, ClamAV, Redis, SeaweedFS, Mailpit
+├── requirements.txt / requirements-dev.txt
+├── pyproject.toml               # Konfiguracja ruff i pyrefly
+└── .env.example                 # Szablon zmiennych środowiskowych
+```
+
+Podział warstw: **router** (dostęp, walidacja wejścia) → **service** (reguły i transakcje) → **client** (usługa zewnętrzna). Klienci zamieniają wyjątki bibliotek na własne (`AIServiceError`, `StorageError`, `ClamAVError`, `MailError`).
+
+---
+
+## 2. Infrastruktura i konfiguracja
+
+```mermaid
+flowchart LR
+    F[Frontend] -->|REST + JWT| B[Backend FastAPI]
+    B --> DB[(PostgreSQL)]
+    B --> R[(Redis)]
+    B --> AV[ClamAV]
+    B --> S3[(SeaweedFS / S3)]
+    B -->|SMTP| M[Poczta]
+    B -->|HTTP| AI[Moduł AI]
+    AI --> AIDB[(Baza modułu AI)]
+```
+
+### Usługi (`docker-compose.yml`)
+
+| Usługa    | Obraz                         | Port na hoście | Rola                                        |
+|-----------|-------------------------------|----------------|---------------------------------------------|
+| db        | `postgres:16`                 | 5433           | Baza danych backendu                        |
+| clamav    | `clamav/clamav:stable`        | 3310           | Skanowanie wgrywanych plików                |
+| redis     | `redis:7-alpine`              | 6380           | Limity żądań, bany, szkice (bez zapisu na dysk) |
+| seaweedfs | `chrislusf/seaweedfs:latest`  | 8333           | Pliki CV, API S3                            |
+| mailpit   | `axllent/mailpit:latest`      | 1025, 8025     | Atrapa poczty, tylko lokalnie               |
+
+Moduł AI jest uruchamiany osobno z repozytorium `jobboard` (domyślnie oczekiwany na porcie 8001).
+
+### Ustawienia (`app/config.py`, nadpisywane przez `.env`)
+
+| Zmienna                              | Znaczenie                                                     |
+|--------------------------------------|---------------------------------------------------------------|
+| `database_url` *                     | Połączenie z PostgreSQL (`postgresql+asyncpg://`)             |
+| `jwt_secret` *                       | Klucz podpisujący tokeny; zmiana wylogowuje wszystkich        |
+| `rate_limit_secret` *                | Klucz HMAC adresów IP w Redisie                               |
+| `s3_access_key`, `s3_secret_key` *   | Klucze magazynu plików                                        |
+| `s3_endpoint_url`, `s3_bucket`, `s3_region`, `s3_timeout` | Adres i bucket magazynu                  |
+| `ai_base_url`, `ai_timeout` (120 s), `ai_connect_timeout` (5 s) | Moduł AI                           |
+| `redis_url`, `redis_timeout` (1 s)   | Redis                                                         |
+| `clamav_host`, `clamav_port`, `clamav_timeout` | ClamAV                                              |
+| `mail_*`                             | Serwer SMTP, szyfrowanie (`none` / `starttls` / `tls`), nadawca |
+| `frontend_url`                       | Adres frontendu w linkach z maili                             |
+| `blacklist_file`, `cities_file`      | Ścieżki do zasobów w `app/resources/`                         |
+| `debug`                              | Tryb debug FastAPI i logowanie zapytań SQL                    |
+
+\* bez wartości domyślnej, aplikacja bez nich nie wystartuje.
+
+Limity i czasy, które nie zależą od środowiska, są w `app/resources/constants.py`.
+
+Pełna instrukcja instalacji, uruchomienia i testów: [`uruchomienie.md`](uruchomienie.md).
+
+---
+
+## 3. Cykl życia aplikacji (`app/main.py`)
+
+Przy starcie (`lifespan`) aplikacja:
+
+1. Tworzy brakujące tabele (`init_db` → `Base.metadata.create_all`).
+2. Tworzy i zapisuje w `app.state`: walidator blacklisty, klienta Redisa, klienta magazynu plików i klienta modułu AI.
+3. Tworzy bucket, jeśli go nie ma. Niedostępny magazyn nie blokuje startu, błąd trafia do logów.
+4. Uruchamia w tle pętlę outboxa (sekcja 7).
+
+Przy zamykaniu najpierw zatrzymuje pętlę outboxa, potem klientów i pulę połączeń z bazą. Przerwana wysyłka zostaje w outboxie.
+
+Endpointy dostają te obiekty przez `app/dependencies.py` (`Depends(get_storage)` itd.).
+
+Zależności globalne: każde żądanie przechodzi przez `check_ip_ban`, a każdy router poza health także przez `api_rate_limit`. **Nowy router trzeba dodać z `dependencies=_rate_limited`.**
+
+---
+
+## 4. Konta, logowanie i tokeny
+
+### Role i dostęp
+
+Role: `candidate`, `employer`, `admin`. Rola jest ustawiana przez serwer zależnie od endpointu rejestracji, więc nie da się jej wybrać w żądaniu.
+
+- `get_current_user` odczytuje token i wczytuje użytkownika z bazy **przy każdym żądaniu**. Blokada, usunięcie konta i zmiana hasła działają więc od razu.
+- `require_role(UserRole.EMPLOYER, verified_email=True)` dodatkowo sprawdza rolę i potwierdzony adres.
+
+Niepotwierdzony użytkownik może się logować, edytować profil i usunąć konto, ale nie może dodać CV ani oferty (`/process` i `/save`).
+
+### Tokeny (`app/security/tokens.py`)
+
+Wszystkie to JWT (HS256, `jwt_secret`). Przeznaczenie jest w polu `aud`, więc link z maila nie zadziała jako token dostępu.
+
+| Token | `aud` | Ważność | Co go unieważnia |
+|---|---|---|---|
+| dostępu | `access` | 60 min | wzrost `users.token_version` |
+| reset hasła | `password_reset` | 30 min | wzrost `users.token_version` (stąd jednorazowość) |
+| potwierdzenie e-maila | `email_verification` | 24 h | zmiana adresu konta |
+
+`token_version` rośnie przy zmianie hasła, resecie hasła i `logout-all`. Wersja jest wspólna dla całego konta, więc nie da się unieważnić tokenu jednego urządzenia. Zapis hasła ma warunek na wersję w samym `UPDATE`, dzięki czemu z dwóch równoległych żądań z tym samym linkiem uda się tylko jedno.
+
+### Ochrona przed sprawdzaniem, które konta istnieją
+
+- Logowanie: ten sam błąd dla złego e-maila i hasła, a dla nieistniejącego konta i tak liczony jest hash, żeby czas odpowiedzi był podobny.
+- `forgot-password`: zawsze ta sama odpowiedź.
+- Rejestracja zdradza zajęty adres (`409`), ogranicza to limit 10 / godzinę.
+
+### Maile z linkami
+
+Token jest w linku po `#`, więc przeglądarka nie wysyła go do serwera frontendu i nie trafia on do logów. Powstaje dopiero przy wysyłce w outboxie i nie jest nigdzie zapisywany. Potrzebne strony frontendu: `/reset-password` i `/verify-email`.
+
+### Usuwanie konta
+
+Wymaga tokenu i hasła. Baza usuwa kaskadowo profil albo firmę, oferty, metadane CV i aplikacje, a outbox sprząta moduł AI i magazyn plików.
+
+---
+
+## 5. Przepływ CV
+
+Dodanie CV to dwa kroki: **process** (analiza, wynik do weryfikacji przez kandydata) i **save** (zapis). Plik jest wysyłany tylko raz.
+
+```mermaid
+sequenceDiagram
+    actor U as Kandydat
+    participant API as Backend /api/cvs
+    participant AV as ClamAV
+    participant AI as Moduł AI
+    participant DB as PostgreSQL
+    participant S3 as SeaweedFS
+    participant R as Redis
+
+    U->>API: POST /process (PDF, consent)
+    API->>API: zgoda, rozmiar, sygnatura %PDF-
+    API->>AV: skan (422 wirus, 503 brak antywirusa)
+    API->>AI: POST /cvs/process
+    AI-->>API: kategorie, skille, doświadczenie
+    API->>DB: strażnik cv_file (za 2 h)
+    API->>S3: cvs/{user_id}/{file_uuid}.pdf
+    API->>R: szkic cv_upload:{file_uuid} (TTL 1 h)
+    API-->>U: CVDraftResponse
+
+    U->>API: POST /save (poprawione atrybuty)
+    API->>R: odczyt szkicu (404 brak lub cudzy)
+    API->>DB: strażnicy cv (15 min i 25 h)
+    API->>DB: dezaktywacja poprzedniego CV, insert nowego (flush, 409)
+    API->>AI: POST /cvs/save (do kolejki)
+    API->>DB: commit (albo rollback, gdy AI odrzuci)
+    API->>R: usunięcie szkicu
+    API-->>U: CVFileResponse
+```
+
+Ważne decyzje:
+
+- **Zgoda.** Moment wywołania `/process` jest zapisywany jako `consent_at`.
+- **Kolejność w `/process`.** Plik trafia do magazynu dopiero po akceptacji przez moduł AI. Jeśli kandydat nie zatwierdzi szkicu, plik usunie strażnik z outboxa.
+- **Flush przed modułem AI w `/save`.** Drugi zapis tego samego szkicu zatrzymuje się na kluczu głównym, zanim cokolwiek trafi do modułu AI.
+- **`409` z modułu AI w `/save`** oznacza, że przyjął on już poprzedni, przerwany zapis tego szkicu. Backend kończy wtedy zapis u siebie.
+- **Jedno aktywne CV.** Pilnuje tego częściowy unikalny indeks `uq_cv_files_one_active_per_candidate`. Moduł AI ma taką samą regułę.
+- **Atrybuty tylko w module AI.** Backend nie trzyma kategorii, skilli ani doświadczenia, odczyt i edycja zawsze pytają moduł AI.
+
+---
+
+## 6. Przepływ ofert
+
+Ten sam schemat co CV, z różnicami:
+
+- **process** sprawdza komplet danych oferty i blacklistę, a do modułu AI wysyła tylko tytuł i opis. Reszta (widełki, miasto, daty) czeka w szkicu `offer_upload:{offer_uuid}` w Redisie (1 h).
+- **save** waliduje dane szkicu ponownie, bo daty mogły się w międzyczasie zdezaktualizować. Do modułu AI wysyła atrybuty, okres publikacji i kopię pól do wyszukiwarki (`details`).
+
+### Gdzie są dane oferty
+
+| Dane | Źródło prawdy | Kopia |
+|---|---|---|
+| tytuł, opis | backend | moduł AI (embedding, moderacja) |
+| tryb pracy, miasto, umowa, wynagrodzenie | backend | moduł AI (tylko do filtrowania) |
+| status, `active_from`, `expires_at` | backend | moduł AI |
+| kategorie, skille, doświadczenie | moduł AI | brak |
+
+### Status i widoczność
+
+Oferta jest widoczna, gdy `status = active` i `active_from ≤ teraz < expires_at`. Wygaśnięcie wynika tylko z dat, status się wtedy nie zmienia.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Zaplanowana: save z active_from w przyszłości
+    [*] --> Widoczna: save
+    Zaplanowana --> Widoczna: active_from
+    Widoczna --> Wygasła: expires_at
+    Wygasła --> Widoczna: extend (do 30 dni po wygaśnięciu)
+    Zaplanowana --> Zamknięta: close
+    Widoczna --> Zamknięta: close
+    Wygasła --> Zamknięta: close
+```
+
+Publikacja trwa najwyżej 90 dni, a start można zaplanować na 90 dni naprzód. Okno wznowienia (30 dni) odpowiada czasowi, przez który moduł AI trzyma wyniki dopasowań nieaktywnej oferty. Zamknięcie jest ostateczne.
+
+### Edycja (`PATCH`)
+
+Zmiany treści i atrybutów idą do modułu AI **przed** commitem, bo może je odrzucić. Pozostałe pola i okres publikacji wysyła outbox po commicie. Żądanie i tak wymaga działającego modułu AI, bo odpowiedź zawiera atrybuty, które są tylko tam.
+
+### Wyszukiwanie (`app/services/offer_search.py`)
+
+1. Wszystkie filtry, sortowanie i stronicowanie wykonuje moduł AI (`GET /search/offers`).
+2. Backend wczytuje ze swojej bazy oferty z otrzymanej strony, dokłada nazwę firmy, widełki i daty.
+3. Jeszcze raz sprawdza widoczność, bo status w backendzie jest rozstrzygający. Dlatego strona może mieć mniej pozycji, niż wynika z `total`.
+
+---
+
+## 7. Outbox: synchronizacja w tle
+
+Zmiana w bazie, modułu AI i magazynu plików nie da się objąć jedną transakcją. Dlatego wpis „ten rekord wymaga synchronizacji” zapisuje się w tabeli `outbox` **w tej samej transakcji** co zmiana, a pętla w tle doprowadza pozostałe systemy do stanu z bazy.
+
+```mermaid
+flowchart LR
+    E[Endpoint] -->|jedna transakcja| T[(zmiana + wpis outbox)]
+    T --> W[outbox_worker]
+    W -->|aktualny stan z bazy| AI[Moduł AI]
+    W --> S3[SeaweedFS]
+    W --> M[SMTP]
+    W -->|sukces| D[usunięcie wpisu]
+    W -->|błąd| P[ponowienie później]
+```
+
+### Rodzaje wpisów (`OutboxKind`)
+
+| Rodzaj | Co robi worker |
+|---|---|
+| `offer` | usuwa ofertę z modułu AI, gdy nie ma jej w bazie; inaczej wyrównuje status, okres publikacji, kopię pól i treść |
+| `cv` | usuwa CV z modułu AI, gdy nie ma go w bazie; wyrównuje, które CV jest aktywne |
+| `cv_file` | usuwa plik z magazynu, gdy CV nie ma w bazie |
+| `company` | usuwa wszystkie oferty usuniętej firmy z modułu AI |
+| `candidate` | usuwa wszystkie CV usuniętego kandydata z modułu AI i prefiks `cvs/{user_id}/` z magazynu |
+| `password_reset_email` | wysyła link do resetu hasła |
+| `email_verification` | wysyła link potwierdzający, jeśli adres nie jest jeszcze potwierdzony |
+
+Wpis nie mówi, co się zmieniło. Worker czyta aktualny stan, więc kolejność i powtórzenia nie szkodzą. Wyjątkiem są maile, które po awarii mogą przyjść dwa razy.
+
+**Nowy rodzaj wpisu** to nowa wartość w `OutboxKind`, handler w `_HANDLERS` i zmiana ograniczenia `CHECK` `outbox_kind` w istniejących bazach.
+
+### Działanie pętli (`app/workers/outbox_worker.py`)
+
+- Działa w procesie API, sprawdza wpisy co 1 s. Przy kilku procesach blokada w Postgresie (`pg_try_advisory_xact_lock`) dopuszcza jednego nadawcę naraz.
+- Maile mają pierwszeństwo przed resztą.
+- Jedna próba trwa maks. 60 s. Po błędzie odstęp rośnie dwukrotnie: 5 s, 10 s, 20 s… do 10 minut, bez limitu prób. Od 10. próby błąd jest logowany jako `ERROR`.
+- Maile są porzucane, gdy czekają dłużej niż ważność linku (30 min / 24 h).
+
+### Strażnicy
+
+`/save` i zmiana treści oferty są synchroniczne, bo moduł AI może odrzucić dane. Gdyby je przyjął, a commit w backendzie się nie udał, systemy by się rozjechały. Dlatego **przed** wywołaniem zapisywany jest opóźniony wpis, który sprawdzi stan później:
+
+| Strażnik | Kiedy | Po co |
+|---|---|---|
+| zwykły | po 15 min | usuwa z modułu AI rekord bez odpowiednika w bazie, przywraca aktywne CV albo starą treść oferty |
+| późny (tylko `/save`) | po 25 h | usuwa rekord, który worker modułu AI utworzył po długim postoju |
+| pliku CV | po 2 h | usuwa plik z niezatwierdzonego szkicu |
+
+`commit_guard` robi commit, więc trzeba go wywołać, zanim w sesji pojawią się inne zmiany.
+
+---
+
+## 8. Integracja z modułem AI (`app/clients/ai_module.py`)
+
+Identyfikatory nadaje backend i są wspólne dla obu systemów:
+
+| Backend | Moduł AI |
+|---|---|
+| `users.id` | `user_uuid` |
+| `cv_files.id` | `file_uuid` |
+| `companies.id` | `company_uuid` |
+| `job_offers.id` | `offer_uuid` |
+
+| Wywołanie w backendzie | Endpointy modułu AI |
+|---|---|
+| synchronicznie (CV) | `POST /cvs/process`, `POST /cvs/save`, `GET` i `PATCH /cvs/attributes` |
+| synchronicznie (oferty) | `POST /offers/process`, `POST /offers/save`, `GET` i `PATCH /offers/attributes`, `GET /search/offers` |
+| synchronicznie (stałe, cache 1 h w Redisie) | `GET /constants` |
+| przez outbox | `set_active` / `set_inactive`, `/offers/period`, `/offers/details`, `delete`, `delete_all`, przywracanie treści oferty |
+
+Endpointy dopasowań (`…/matches`) nie są jeszcze używane przez backend.
+
+Zamianę błędów na odpowiedzi HTTP robi `ai_errors` (`app/services/ai_errors.py`), a jej wynik opisuje [`api.md`](api.md#błędy-modułu-ai). Moduł AI zapisuje rekordy w tle, więc jego `404` dla rekordu, który jest w bazie backendu, oznacza „jeszcze nie gotowe” i daje `409`.
+
+Stałe, które muszą się zgadzać w obu repozytoriach:
+
+| Backend | Moduł AI |
+|---|---|
+| `CV_DRAFT_TTL_SECONDS`, `OFFER_DRAFT_TTL_SECONDS` (1 h) | `REDIS_DRAFT_TTL` |
+| `OFFER_REOPEN_WINDOW_DAYS` (30) | `MATCH_RETENTION_DAYS` |
+| `OFFER_SEARCH_MAX_OFFSET` (10 000) | `SEARCH_MAX_OFFSET` |
+| `OUTBOX_LATE_GUARD_DELAY_SECONDS` (25 h) | czas życia zadań arq (24 h), musi być krótszy |
+
+---
+
+## 9. Limity żądań i bany (`app/security/rate_limit.py`)
+
+- Stałe okno na adres IP, liczniki w Redisie (`INCR` + `EXPIRE NX`). Wartości limitów: [`api.md`](api.md#limity-żądań).
+- 3 odrzucenia w ciągu 24 h (łącznie ze wszystkich limitów) dają bana na całe API na 20 minut.
+- Adres IP jest w kluczach jako HMAC, więc Redis nie zawiera adresów jawnym tekstem.
+- **Gdy Redis nie działa, żądania przechodzą bez limitów.** Dodawanie CV i ofert zwraca wtedy `503`, bo szkice też są w Redisie.
+
+| Klucz w Redisie | Zawartość | TTL |
+|---|---|---|
+| `ratelimit:{scope}:{hmac_ip}` | licznik żądań | długość okna |
+| `ratelimit:violations:{hmac_ip}` | licznik odrzuceń | 24 h |
+| `ban:{hmac_ip}` | ban | 20 min |
+| `cv_upload:{file_uuid}` | szkic CV (właściciel, nazwa, ścieżka pliku, zgoda) | 1 h |
+| `offer_upload:{offer_uuid}` | szkic oferty (firma, dane oferty) | 1 h |
+| `constants:ai` | stałe z modułu AI | 1 h |
+
+Za reverse proxy uvicorn musi dostać `--proxy-headers --forwarded-allow-ips=<adres proxy>`. Inaczej wszyscy użytkownicy dzielą jeden limit i jednego bana.
+
+---
+
+## 10. Walidacja treści i plików (`app/api/validation.py`)
+
+- **Blacklista** (`blacklist.txt`): słowo po słowie, bez wielkości liter i interpunkcji na brzegach. Obejmuje imię i nazwisko, nazwę i opis firmy, tytuł i opis oferty. Wczytywana przy starcie.
+- **Moderacja LLM**: w module AI, dla CV, treści ofert i skilli.
+- **Pliki**: o typie decyduje sygnatura na początku pliku, a nie `Content-Type` ani rozszerzenie. CV: PDF do 5 MB. Logo: PNG, JPEG, WebP do 512 KB, bez SVG (może zawierać skrypty).
+- **Antywirus**: każdy plik jest skanowany przed zapisem. Gdy ClamAV nie działa, plik jest odrzucany (`503`).
+- **Miasta**: tylko z `cities_pl.txt`, zapisywane w oficjalnej pisowni.
+
+---
+
+## 11. Model danych
+
+```mermaid
+erDiagram
+    users ||--o| candidate_profiles : ma
+    users ||--o| companies : prowadzi
+    users ||--o{ cv_files : dodaje
+    companies ||--o{ job_offers : publikuje
+    job_offers ||--o{ applications : otrzymuje
+    users ||--o{ applications : składa
+    cv_files ||--o{ applications : "wysłane z"
+```
+
+| Tabela               | Najważniejsze pola                                                                 |
+|----------------------|------------------------------------------------------------------------------------|
+| `users`              | `email` (unikalny, małe litery), `password_hash`, `token_version`, `role`, `email_verified_at`, `is_blocked` |
+| `candidate_profiles` | `user_id` (PK), `first_name`, `last_name`, `phone`, `preferred_city`               |
+| `companies`          | `owner_user_id` (unikalny), `name`, `contact_email`, `description`, `nip`, `logo` (BYTEA, ładowane leniwie), `logo_content_type` |
+| `cv_files`           | `candidate_id`, `filename`, `storage_path` (unikalna), `is_active`, `consent_at`   |
+| `job_offers`         | `company_id`, `title`, `description`, `work_mode`, `city`, `contract_type`, `salary_*`, `status`, `active_from`, `expires_at`, `application_form` (JSONB) |
+| `applications`       | `offer_id`, `candidate_id` (para unikalna), `cv_file_id`, `status`, `answers` (JSONB), `match_score`, `applied_at` |
+| `outbox`             | `kind`, `entity_id`, `owner_id`, `available_at`, `attempts`, `last_error`; bez kluczy obcych |
+
+- Usuwanie jest kaskadowe (`ON DELETE CASCADE`) z wyjątkiem `applications.cv_file_id`: CV wysłanego z aplikacją nie da się usunąć osobno, ale usunięcie całego konta przechodzi.
+- Enumy to `VARCHAR` z ograniczeniem `CHECK`, a nie natywny typ Postgresa.
+- Reguły ofert (widełki, miasto, okres publikacji) i logo (rozmiar, typ) są pilnowane także przez `CHECK` w bazie.
+
+---
+
+## 12. Endpointy
+
+| Metoda | Ścieżka | Dostęp | Opis |
+|---|---|---|---|
+| POST | `/api/auth/login` | publiczny | Logowanie, token JWT |
+| GET | `/api/auth/me` | zalogowany | Dane konta |
+| POST | `/api/auth/logout-all` | zalogowany | Unieważnienie wszystkich tokenów |
+| PUT | `/api/auth/password` | zalogowany | Zmiana hasła |
+| POST | `/api/auth/forgot-password` | publiczny | Prośba o link do resetu hasła |
+| POST | `/api/auth/reset-password` | publiczny | Nowe hasło z linku |
+| POST | `/api/auth/verify-email` | publiczny | Potwierdzenie adresu z linku |
+| POST | `/api/auth/resend-verification` | zalogowany | Ponowny link potwierdzający |
+| POST | `/api/accounts/register` | publiczny | Rejestracja kandydata |
+| DELETE | `/api/accounts/delete` | kandydat | Usunięcie konta |
+| GET, PATCH | `/api/accounts/profile` | kandydat | Profil kandydata |
+| POST | `/api/employer/accounts/register` | publiczny | Rejestracja pracodawcy z firmą |
+| DELETE | `/api/employer/accounts/delete` | pracodawca | Usunięcie konta z firmą i ofertami |
+| GET, PATCH | `/api/employer/accounts/company` | pracodawca | Profil firmy |
+| GET, PUT, DELETE | `/api/employer/accounts/company/logo` | pracodawca | Logo firmy |
+| POST | `/api/cvs/process` | kandydat ✉ | Wgranie PDF, propozycja atrybutów |
+| POST | `/api/cvs/save` | kandydat ✉ | Zapis CV |
+| GET, PATCH | `/api/cvs/attributes/{cv_id}` | kandydat | Atrybuty CV |
+| DELETE | `/api/cvs/delete/{cv_id}` | kandydat | Usunięcie CV |
+| POST | `/api/employer/offers/process` | pracodawca ✉ | Dane oferty, propozycja atrybutów |
+| POST | `/api/employer/offers/save` | pracodawca ✉ | Zapis oferty |
+| GET, PATCH | `/api/employer/offers/attributes/{offer_id}` | pracodawca | Oferta z atrybutami, edycja |
+| PUT | `/api/employer/offers/extend/{offer_id}` | pracodawca | Przedłużenie lub wznowienie |
+| PUT | `/api/employer/offers/close/{offer_id}` | pracodawca | Zamknięcie |
+| DELETE | `/api/employer/offers/delete/{offer_id}` | pracodawca | Usunięcie |
+| GET | `/api/offers/search` | publiczny | Wyszukiwanie ofert |
+| GET | `/api/offers/{offer_id}` | publiczny | Podgląd oferty |
+| GET | `/api/constants` | publiczny | Limity i listy wartości backendu |
+| GET | `/api/constants/attributes` | publiczny | Kategorie, doświadczenie, limity skilli (z modułu AI) |
+| GET | `/api/constants/cities` | publiczny | Miasta i podpowiedzi |
+| GET | `/api/health` | publiczny | Stan bazy, ClamAV, Redisa i magazynu |
+
+✉ – wymaga potwierdzonego adresu e-mail.
+
+Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
+
+---
+
+## 13. Znane problemy i uwagi
+
+**Brakujące funkcje**
+- **Aplikacje na oferty:** są tabela `applications` i pole `job_offers.application_form`, ale nie ma endpointów.
+- **Brak list:** kandydat nie ma endpointu z listą swoich CV, a pracodawca z listą swoich ofert. Identyfikatory są zwracane tylko przy zapisie. Nie da się też zmienić aktywnego CV ani pobrać pliku PDF.
+- **Logo firmy:** widzi je tylko właściciel, brak publicznego endpointu.
+- **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma sposobu na założenie admina ani zablokowanie konta przez API.
+
+**Bezpieczeństwo i wdrożenie**
+- **Moduł AI nie sprawdza, kto go wywołuje.** Musi być niedostępny z zewnątrz, inaczej można czytać i usuwać cudze CV i oferty.
+- **Blacklista jest pusta**, więc na razie niczego nie odrzuca. Imiona i dane firm nie przechodzą przez moderację LLM, więc nie są sprawdzane wcale.
+- **NIP** ma sprawdzaną tylko cyfrę kontrolną, nie istnienie firmy.
+- **Surowe bany:** wspólny adres IP (uczelnia, biuro) może dostać bana po trzech odrzuceniach. Ban obejmuje też `/api/health`, więc monitoring może zgłosić fałszywą awarię.
+
+**Działanie**
+- **Brak narzędzia do migracji:** tabele tworzy `create_all`, które nie zmienia istniejących tabel. Nowe kolumny i zmiany `CHECK` trzeba wprowadzić w istniejącej bazie ręcznie.
+- **`/api/health` nie sprawdza modułu AI ani poczty.** Warto obserwować zaległe wpisy: `SELECT * FROM outbox WHERE attempts >= 10`.
+- **Zapis utracony w module AI:** jeśli przyjmie on `/save`, ale jego worker ostatecznie nie zapisze rekordu, wpis w outboxie jest ponawiany bez końca, a ofertę lub CV trzeba dodać od nowa.
+
+---
+
+## 14. Plany (`to_implement.txt`)
+
+Pełny opis z uzasadnieniem jest w `to_implement.txt`. Najważniejsze:
+
+- Wymagany NIP weryfikowany w rejestrze REGON i zatwierdzanie kont pracodawców przez admina.
+- Refresh tokeny (wylogowanie jednego urządzenia) i token w ciasteczku httpOnly.
+- Konto administratora i panel (`admin.py`).
+- Autoryzacja między backendem a modułem AI (wspólny klucz).
+- Łagodniejsze bany, limity IPv6 po prefiksie, wyłączenie health z banów.

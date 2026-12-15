@@ -78,6 +78,14 @@ CV_DRAFT_TTL_SECONDS = 60 * 60
 CV_ATTRIBUTE_MAX_ITEMS = 50
 CV_ATTRIBUTE_MAX_LENGTH = 100
 
+# --- Stałe dla frontendu (GET /api/constants...) ---
+
+# Jak długo stałe pobrane z modułu AI są trzymane w Redisie. Zmieniają się tylko przy
+# wdrożeniu modułu AI, więc nie trzeba go pytać przy każdym żądaniu.
+AI_CONSTANTS_CACHE_SECONDS = 60 * 60
+# Jak długo przeglądarka może używać pobranych stałych bez ponownego żądania.
+CONSTANTS_BROWSER_CACHE_SECONDS = 10 * 60
+
 # --- Outbox: synchronizacja z modułem AI i magazynem (zob. app.services.outbox) ---
 
 # Jak często pętla sprawdza nowe wpisy, gdy nie ma nic do zrobienia.

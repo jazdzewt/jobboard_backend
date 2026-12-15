@@ -69,6 +69,16 @@ def fake_storage() -> Iterator[MagicMock]:
 def fake_ai_module_client() -> Iterator[MagicMock]:
     """Atrapa klienta modułu AI, więc testy nie potrzebują działającego modułu AI."""
     ai_module_client = MagicMock()
+    ai_module_client.get_constants = AsyncMock(
+        return_value={
+            "job_categories": ["Engineering & Architecture", "Marketing", "Other"],
+            "max_job_categories": 3,
+            "experience_levels": ["0", "0-2", "3-5", "5+"],
+            "max_skills": 20,
+            "max_skill_length": 20,
+            "max_cv_word_limit": 800,
+        }
+    )
     ai_module_client.process_cv = AsyncMock(return_value={})
     ai_module_client.save_cv = AsyncMock(return_value={"status": "CV added to the queue!"})
     ai_module_client.get_cv_attributes = AsyncMock(return_value={})
