@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.clients.ai_module import AIServiceError, AIServiceResponseError
 from app.main import app
 from app.models.domain import CompanyEntity, JobOfferEntity, UserEntity, UserRole
-from app.resources.constants import OFFER_MATCHES_MAX_LIMIT
+from app.resources.constants import OFFER_MATCHES_MAX_LIMIT, OFFER_MATCHES_MAX_OFFSET
 from tests.conftest import bearer, make_user
 
 client = TestClient(app)
@@ -52,16 +52,17 @@ def test_candidates_are_anonymous_and_exclude_applicants(offer, fake_ai_module_c
     user_uuid, file_uuid = str(uuid4()), str(uuid4())
     fake_ai_module_client.get_offer_matches.return_value = {
         "pending": True,
+        "total": 45,
         "matches": [SCORES | {"user_uuid": user_uuid, "file_uuid": file_uuid}],
     }
 
-    response = _get(user, entity.id, limit=5)
+    response = _get(user, entity.id, limit=5, offset=10)
 
     assert response.status_code == 200
-    assert response.json() == {"pending": True, "items": [SCORES]}
+    assert response.json() == {"pending": True, "total": 45, "items": [SCORES]}
     assert user_uuid not in response.text and file_uuid not in response.text
     fake_ai_module_client.get_offer_matches.assert_awaited_once_with(
-        company.id, entity.id, limit=5, exclude_user_uuids=[APPLICANT]
+        company.id, entity.id, limit=5, offset=10, exclude_user_uuids=[APPLICANT]
     )
 
 
@@ -80,11 +81,19 @@ def test_candidate_has_no_access(offer) -> None:
     assert _get(user, entity.id).status_code == 403
 
 
-@pytest.mark.parametrize("limit", [0, OFFER_MATCHES_MAX_LIMIT + 1])
-def test_limit_is_checked(offer, limit) -> None:
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": 0},
+        {"limit": OFFER_MATCHES_MAX_LIMIT + 1},
+        {"offset": -1},
+        {"offset": OFFER_MATCHES_MAX_OFFSET + 1},
+    ],
+)
+def test_page_is_checked(offer, params) -> None:
     user, _, entity = offer
 
-    assert _get(user, entity.id, limit=limit).status_code == 422
+    assert _get(user, entity.id, **params).status_code == 422
 
 
 @pytest.mark.parametrize(

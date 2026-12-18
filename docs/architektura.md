@@ -1,6 +1,6 @@
 # JobBoard backend – architektura i przepływy danych
 
-Moduł biznesowy JobBoard. Odpowiada za konta kandydatów i pracodawców, logowanie, profile firm, pliki CV, oferty pracy i ich publiczne wyszukiwanie. Analizę treści (atrybuty CV i ofert, moderacja, dopasowania, wyszukiwarka) wykonuje osobny **moduł AI** (repozytorium `jobboard`), z którym backend rozmawia po HTTP.
+Moduł biznesowy JobBoard. Odpowiada za konta kandydatów i pracodawców, logowanie, profile firm, pliki CV, oferty pracy, ich publiczne wyszukiwanie i aplikacje kandydatów. Analizę treści (atrybuty CV i ofert, moderacja, dopasowania, wyszukiwarka) wykonuje osobny **moduł AI** (repozytorium `jobboard`), z którym backend rozmawia po HTTP.
 
 **Stack:** FastAPI, SQLAlchemy (async) + PostgreSQL, Redis (limity żądań i szkice), SeaweedFS przez API S3 (pliki CV), ClamAV (antywirus), SMTP (poczta), JWT + Argon2 (logowanie).
 
@@ -277,6 +277,22 @@ Złożenie i przeglądanie aplikacji nie wymaga działającego modułu AI. Jest 
 - **Statusy:** `submitted` → `in_review` (pierwsze otwarcie szczegółów) → `accepted` / `rejected`. Wiersz jest wtedy blokowany (`FOR UPDATE`), żeby otwarcie nie nadpisało równoczesnej decyzji.
 - **Dopasowanie:** po złożeniu aplikacji outbox pobiera z modułu AI wynik tej pary CV i oferty i zapisuje go w `match_score` i `match_details`. Wynik jest zamrożony: późniejsza edycja CV lub oferty go nie zmienia. Dostają go także kandydaci niespełniający wymagań; na liście są po wszystkich spełniających.
 
+### Dwa rodzaje wyników dopasowania
+
+Oba liczy moduł AI tym samym wzorem, ale służą do czego innego:
+
+| | Bieżące dopasowania | Wynik w aplikacji |
+|---|---|---|
+| Gdzie | `GET /api/offers/matches` (kandydat), `GET /api/employer/offers/matches/{offer_id}` (pracodawca) | `GET /api/employer/applications/…` (tylko pracodawca) |
+| Kiedy liczony | z wyprzedzeniem, po zapisie lub edycji CV i ofert | raz, w tle po złożeniu aplikacji |
+| Gdzie zapisany | moduł AI (`match_results`) | backend (`applications`) |
+| Po edycji CV lub oferty | liczony od nowa | bez zmian |
+| Pary niespełniające wymagań | pomijane | z wynikiem i powodem |
+| Próg wyniku | 0.4 (`policy.yaml` modułu AI) | brak |
+| Po złożeniu aplikacji | para znika z obu list | – |
+
+Policzenie wyniku aplikacji nie wywołuje LLM, korzysta z gotowych embeddingów CV i oferty.
+
 ---
 
 ## 7. Outbox: synchronizacja w tle
@@ -345,12 +361,12 @@ Identyfikatory nadaje backend i są wspólne dla obu systemów:
 
 | Wywołanie w backendzie | Endpointy modułu AI |
 |---|---|
-| synchronicznie (CV) | `POST /cvs/process`, `POST /cvs/save`, `GET` i `PATCH /cvs/attributes` |
+| synchronicznie (CV) | `POST /cvs/process`, `POST /cvs/save`, `GET` i `PATCH /cvs/attributes`, `POST /cvs/…/matches` |
 | synchronicznie (oferty) | `POST /offers/process`, `POST /offers/save`, `GET` i `PATCH /offers/attributes`, `POST /offers/…/matches`, `GET /search/offers` |
 | synchronicznie (stałe, cache 1 h w Redisie) | `GET /constants` |
 | przez outbox | `set_active` / `set_inactive`, `/offers/period`, `/offers/details`, `delete`, `delete_all`, przywracanie treści oferty, `/offers/…/score` |
 
-`POST /offers/…/matches` zasila podgląd pasujących kandydatów. Backend usuwa z niego identyfikatory, bo ci kandydaci nie aplikowali. `POST /cvs/…/matches` (oferty dla kandydata) nie jest jeszcze używany.
+`POST /offers/…/matches` zasila podgląd pasujących kandydatów. Backend usuwa z niego identyfikatory, bo ci kandydaci nie aplikowali. `POST /cvs/…/matches` zwraca oferty dopasowane do kandydata, a backend dokłada do nich swoje dane i pomija niewidoczne.
 
 Zamianę błędów na odpowiedzi HTTP robi `ai_errors` (`app/services/ai_errors.py`), a jej wynik opisuje [`api.md`](api.md#błędy-modułu-ai). Moduł AI zapisuje rekordy w tle, więc jego `404` dla rekordu, który jest w bazie backendu, oznacza „jeszcze nie gotowe” i daje `409`.
 
@@ -360,7 +376,7 @@ Stałe, które muszą się zgadzać w obu repozytoriach:
 |---|---|
 | `CV_DRAFT_TTL_SECONDS`, `OFFER_DRAFT_TTL_SECONDS` (1 h) | `REDIS_DRAFT_TTL` |
 | `OFFER_REOPEN_WINDOW_DAYS` (30) | `MATCH_RETENTION_DAYS` |
-| `OFFER_SEARCH_MAX_OFFSET` (10 000) | `SEARCH_MAX_OFFSET` |
+| `OFFER_SEARCH_MAX_OFFSET`, `OFFER_MATCHES_MAX_OFFSET` (10 000) | `SEARCH_MAX_OFFSET` |
 | `OUTBOX_LATE_GUARD_DELAY_SECONDS` (25 h) | czas życia zadań arq (24 h), musi być krótszy |
 
 ---
@@ -455,6 +471,7 @@ erDiagram
 | PUT | `/api/employer/offers/close/{offer_id}` | pracodawca | Zamknięcie |
 | DELETE | `/api/employer/offers/delete/{offer_id}` | pracodawca | Usunięcie |
 | GET | `/api/offers/search` | publiczny | Wyszukiwanie ofert |
+| GET | `/api/offers/matches` | kandydat | Oferty dopasowane do aktywnego CV, z uzasadnieniem |
 | GET | `/api/offers/{offer_id}` | publiczny | Podgląd oferty |
 | POST | `/api/applications` | kandydat ✉ | Aplikowanie na ofertę |
 | GET | `/api/applications` | kandydat | Własne aplikacje i ich statusy |
@@ -478,7 +495,6 @@ Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
 
 **Brakujące funkcje**
 - **Aplikacje:** kandydat nie może wycofać aplikacji i nie dostaje maila o zmianie statusu.
-- **Dopasowania dla kandydata:** moduł AI je liczy, ale backend nie udostępnia kandydatowi ofert według dopasowania.
 - **Brak list:** kandydat nie ma endpointu z listą swoich CV, a pracodawca z listą swoich ofert. Identyfikatory są zwracane tylko przy zapisie. Nie da się też zmienić aktywnego CV ani pobrać pliku PDF.
 - **Logo firmy:** widzi je tylko właściciel, brak publicznego endpointu.
 - **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma sposobu na założenie admina ani zablokowanie konta przez API.

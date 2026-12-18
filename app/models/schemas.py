@@ -45,6 +45,9 @@ from app.resources.constants import (
     CV_ATTRIBUTE_MAX_ITEMS,
     CV_ATTRIBUTE_MAX_LENGTH,
     OFFER_DESCRIPTION_MAX_LENGTH,
+    OFFER_MATCHES_DEFAULT_LIMIT,
+    OFFER_MATCHES_MAX_LIMIT,
+    OFFER_MATCHES_MAX_OFFSET,
     OFFER_MAX_DURATION_DAYS,
     OFFER_MAX_START_DELAY_DAYS,
     OFFER_SALARY_MAX,
@@ -695,8 +698,8 @@ class OfferSearchParams(BaseModel):
         return self
 
 
-class OfferSearchItem(BaseModel):
-    """Oferta na liście wyników wyszukiwania (bez opisu)."""
+class OfferSummary(BaseModel):
+    """Dane oferty na listach dla kandydata (bez opisu i atrybutów z modułu AI)."""
 
     id: UUID
     company_id: UUID
@@ -711,6 +714,11 @@ class OfferSearchItem(BaseModel):
     salary_period: SalaryPeriod
     active_from: datetime
     expires_at: datetime
+
+
+class OfferSearchItem(OfferSummary):
+    """Oferta na liście wyników wyszukiwania (bez opisu)."""
+
     job_categories: list[str]
     skills_required: list[str]
     experience: str | None
@@ -828,6 +836,28 @@ class ApplicationMatch(MatchScores):
     rejection_reasons: list[str]
 
 
+class MatchPageParams(BaseModel):
+    """Stronicowanie list dopasowań."""
+
+    limit: int = Field(default=OFFER_MATCHES_DEFAULT_LIMIT, ge=1, le=OFFER_MATCHES_MAX_LIMIT)
+    offset: int = Field(default=0, ge=0, le=OFFER_MATCHES_MAX_OFFSET)
+
+
+class MatchingOffer(OfferSummary):
+    """Oferta dopasowana do CV kandydata, z uzasadnieniem wyniku."""
+
+    match: MatchScores
+
+
+class MatchingOffersResponse(BaseModel):
+    """Oferty dopasowane do aktywnego CV, od najlepszego wyniku."""
+
+    # Dla części ofert wynik jest jeszcze liczony; warto zapytać ponownie.
+    pending: bool
+    total: int
+    items: list[MatchingOffer]
+
+
 class MatchingCandidate(MatchScores):
     """Anonimowy kandydat pasujący do oferty.
 
@@ -844,6 +874,7 @@ class MatchingCandidatesResponse(BaseModel):
 
     # Dla części kandydatów wynik jest jeszcze liczony; warto zapytać ponownie.
     pending: bool
+    total: int
     items: list[MatchingCandidate]
 
 

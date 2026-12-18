@@ -745,7 +745,7 @@ Pozostałe dane (tytuł, widełki, daty…) są brane ze szkicu. Oferta od razu 
 ### `GET /api/employer/offers/matches/{offer_id}`: pasujący kandydaci
 
 **Dostęp:** pracodawca.
-**Parametry query:** `limit` (1–100, domyślnie 20).
+**Parametry query:** `limit` (1–100, domyślnie 20), `offset` (0–10 000, domyślnie 0).
 
 Najlepiej dopasowani kandydaci z aktywnym CV, którzy **nie aplikowali** na ofertę, od najwyższego wyniku. Tylko spełniający wymagania i z wynikiem powyżej progu modułu AI (domyślnie 0.4). Dane są anonimowe: bez nazwiska, kontaktu, pliku CV i identyfikatorów, bo kandydat nie zgodził się na udostępnienie ich tej firmie.
 
@@ -754,6 +754,7 @@ Najlepiej dopasowani kandydaci z aktywnym CV, którzy **nie aplikowali** na ofer
 ```json
 {
   "pending": false,
+  "total": 37,
   "items": [
     {
       "final_score": 0.7312,
@@ -773,7 +774,7 @@ Najlepiej dopasowani kandydaci z aktywnym CV, którzy **nie aplikowali** na ofer
 }
 ```
 
-Znaczenie pól wyniku: zob. [szczegóły aplikacji](#get-apiemployerapplicationsapplication_id-szczegóły-aplikacji). `pending` równe `true` oznacza, że część wyników jest jeszcze liczona i warto zapytać ponownie. W odróżnieniu od aplikacji wyniki są bieżące, więc zmieniają się po edycji CV lub oferty.
+Znaczenie pól wyniku: zob. [szczegóły aplikacji](#get-apiemployerapplicationsapplication_id-szczegóły-aplikacji). `pending` równe `true` oznacza, że część wyników jest jeszcze liczona i warto zapytać ponownie. `total` to liczba wszystkich pasujących kandydatów. W odróżnieniu od aplikacji wyniki są bieżące, więc zmieniają się po edycji CV lub oferty.
 
 | Kod | Kiedy |
 |---|---|
@@ -890,7 +891,12 @@ GET /api/offers/search?skills=python&skills=sql&work_mode=remote&work_mode=hybri
 
 Nieznany parametr (np. literówka w nazwie) daje `422`.
 
-Sortowanie: ze `skills` po trafności, bez nich od najnowszych.
+Sortowanie:
+
+- **bez `skills`:** od ostatnio dodanych. Liczy się moment dodania oferty, a nie początek publikacji (`active_from`).
+- **ze `skills`:** po trafności, czyli liczbie i podobieństwie pasujących skilli; moment dodania rozstrzyga remisy.
+
+Kolejności nie da się wybrać parametrem. Oferty według dopasowania do CV zwraca [`GET /api/offers/matches`](#get-apioffersmatches-oferty-dopasowane-do-cv), ale bez filtrów, np. kategorii.
 
 **Odpowiedź `200`:** `OfferSearchResponse`
 
@@ -925,6 +931,65 @@ Sortowanie: ze `skills` po trafności, bez nich od najnowszych.
 | Kod | Kiedy |
 |---|---|
 | 422 | niepoprawne filtry: nieznane miasto, kategoria lub parametr, `salary_min` bez `salary_period` |
+| 502/503 (AI) | |
+
+---
+
+### `GET /api/offers/matches`: oferty dopasowane do CV
+
+**Dostęp:** kandydat.
+**Parametry query:** `limit` (1–100, domyślnie 20), `offset` (0–10 000, domyślnie 0).
+
+Widoczne oferty najlepiej dopasowane do aktywnego CV, od najwyższego wyniku. Bez ofert, na które kandydat już aplikował, których wymagań (doświadczenie, kategoria) nie spełnia albo z wynikiem poniżej progu modułu AI (domyślnie 0.4).
+
+**Odpowiedź `200`:** `MatchingOffersResponse`
+
+```json
+{
+  "pending": false,
+  "total": 37,
+  "items": [
+    {
+      "id": "…",
+      "company_id": "…",
+      "company_name": "Firma Sp. z o.o.",
+      "title": "Python Developer",
+      "work_mode": "hybrid",
+      "city": "Kraków",
+      "contract_type": "uop",
+      "salary_min": "12000.00",
+      "salary_max": "16000.00",
+      "salary_currency": "PLN",
+      "salary_period": "month",
+      "active_from": "2026-12-20T07:00:00Z",
+      "expires_at": "2027-01-31T22:59:00Z",
+      "match": {
+        "final_score": 0.7312,
+        "required_score": 0.8123,
+        "required_coverage": 1.0,
+        "optional_score": 0.0,
+        "optional_coverage": 0.0,
+        "shared_categories": ["Information Technology (IT)"],
+        "matched_required": [
+          { "skill": "PostgreSQL", "best_cv_skill": "SQL", "similarity": 0.7841 }
+        ],
+        "matched_optional": []
+      }
+    }
+  ]
+}
+```
+
+Znaczenie pól `match`: zob. [szczegóły aplikacji](#get-apiemployerapplicationsapplication_id-szczegóły-aplikacji). `pending` równe `true` oznacza, że część wyników jest jeszcze liczona (np. tuż po dodaniu CV) i warto zapytać ponownie. `total` to liczba wszystkich dopasowanych ofert; koniec listy poznaje się po `offset + limit ≥ total`, bo strona może mieć mniej pozycji niż `limit` (oferta zamknięta przed chwilą jest pomijana).
+
+Oferty, na które kandydat aplikował, są w [`GET /api/applications`](#get-apiapplications-własne-aplikacje), a wyszukiwarka nadal je pokazuje, bez oznaczenia.
+
+Po złożeniu aplikacji oferta znika z listy i kolejne przesuwają się o jedną pozycję, więc przed pobraniem następnej strony trzeba to uwzględnić w `offset` albo odświeżyć listę.
+
+| Kod | Kiedy |
+|---|---|
+| 404 | kandydat nie ma aktywnego CV (`Active CV not found!`) |
+| 409 | moduł AI jeszcze kończy zapis CV |
 | 502/503 (AI) | |
 
 ---
@@ -1011,7 +1076,7 @@ Pracodawca ustala pytania w polu [`application_form`](#formularz-aplikacyjny) of
 **Dostęp:** kandydat.
 **Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000).
 
-Od najnowszych, także na oferty już niewidoczne.
+Od najnowszych, także na oferty już niewidoczne. Kandydat nie widzi tu wyniku dopasowania, który dostaje pracodawca.
 
 **Odpowiedź `200`:** `{"total": 3, "items": […]}`, pozycje jak w `CandidateApplicationResponse`, ale bez `cv_id`, `cv_filename` i `answers`.
 
@@ -1042,7 +1107,11 @@ Kolejność:
 
 Pobranie listy nie zmienia statusów. `total` to liczba aplikacji po filtrze.
 
-Wynik liczy moduł AI w tle, zwykle kilka sekund po aplikowaniu, i potem się on nie zmienia. `meets_requirements` równe `false` oznacza, że kandydat ma za małe doświadczenie albo nie ma wspólnej kategorii z ofertą. Oba pola są `null`, dopóki wynik nie jest policzony.
+Wynik liczy moduł AI w tle, zwykle kilka sekund po aplikowaniu, i potem się on nie zmienia. `meets_requirements` równe `false` oznacza, że kandydat ma za małe doświadczenie albo nie ma wspólnej kategorii z ofertą. Oba pola są `null`, dopóki wynik nie jest policzony:
+
+- zwykle przez kilka sekund po aplikowaniu,
+- dłużej, gdy moduł AI nie działa albo jeszcze zapisuje CV; backend ponawia wtedy próby co najwyżej 10 minut,
+- na stałe, gdy CV nie ma żadnych skilli.
 
 **Odpowiedź `200`:** `EmployerApplicationListResponse`
 

@@ -343,8 +343,35 @@ class AIModuleClient:
             json={"company_uuid": str(company_uuid), "offer_uuid": str(offer_uuid)} | changes,
         )
 
+    async def get_cv_matches(
+        self, user_uuid: UUID, *, limit: int, offset: int, exclude_offer_uuids: list[UUID]
+    ) -> dict[str, Any]:
+        """Zwraca policzone dopasowania widocznych ofert do aktywnego CV, od najlepszych.
+
+        Wywołuje ``POST /cvs/{user_uuid}/matches``.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy użytkownik nie ma tam aktywnego CV (404).
+        """
+        return await self._request(
+            "POST",
+            f"/cvs/{user_uuid}/matches",
+            json={
+                "limit": limit,
+                "offset": offset,
+                "exclude_offer_uuids": [str(o) for o in exclude_offer_uuids],
+            },
+        )
+
     async def get_offer_matches(
-        self, company_uuid: UUID, offer_uuid: UUID, *, limit: int, exclude_user_uuids: list[UUID]
+        self,
+        company_uuid: UUID,
+        offer_uuid: UUID,
+        *,
+        limit: int,
+        offset: int,
+        exclude_user_uuids: list[UUID],
     ) -> dict[str, Any]:
         """Zwraca policzone dopasowania aktywnych CV do oferty, od najlepszych.
 
@@ -358,7 +385,11 @@ class AIModuleClient:
         return await self._request(
             "POST",
             f"/offers/{company_uuid}/{offer_uuid}/matches",
-            json={"limit": limit, "exclude_user_uuids": [str(u) for u in exclude_user_uuids]},
+            json={
+                "limit": limit,
+                "offset": offset,
+                "exclude_user_uuids": [str(u) for u in exclude_user_uuids],
+            },
         )
 
     async def score_cv(

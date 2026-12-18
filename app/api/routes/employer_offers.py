@@ -24,11 +24,11 @@ from app.models.schemas import (
     JobOfferResponse,
     JobOfferUpdateRequest,
     MatchingCandidatesResponse,
+    MatchPageParams,
     OfferDraftResponse,
     OfferExtendRequest,
     OfferSaveRequest,
 )
-from app.resources.constants import OFFER_MATCHES_DEFAULT_LIMIT, OFFER_MATCHES_MAX_LIMIT
 from app.security.rate_limit import ai_module_rate_limit
 from app.services import employer_offers as offer_service
 from app.services.companies import get_own_company
@@ -144,7 +144,7 @@ async def get_offer(
 )
 async def get_matching_candidates(
     offer_id: UUID,
-    limit: Annotated[int, Query(ge=1, le=OFFER_MATCHES_MAX_LIMIT)] = OFFER_MATCHES_DEFAULT_LIMIT,
+    params: Annotated[MatchPageParams, Query()],
     user: UserEntity = Depends(_employer),
     db: AsyncSession = Depends(get_db),
     ai_module_client: AIModuleClient = Depends(get_ai_module_client),
@@ -162,7 +162,7 @@ async def get_matching_candidates(
     company = await get_own_company(db, user)
 
     return await offer_service.list_matching_candidates(
-        db, company, offer_id, limit, ai_module_client
+        db, company, offer_id, params, ai_module_client
     )
 
 

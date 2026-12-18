@@ -256,3 +256,27 @@ z require_role(UserRole.ADMIN). Dziś nie ma ani jednego, ani drugiego.
   - czy da się cofnąć zatwierdzenie i co wtedy z opublikowanymi ofertami.
 - Pomoc przy decyzji: dane z rejestru REGON (pkt 2) i zgodność domeny e-maila (pkt 3).
 - Testy: 403 przed zatwierdzeniem, dostęp tylko dla admina, zatwierdzenie odblokowuje oferty.
+
+
+13. Zaproszenie kandydata do aplikowania
+----------------------------------------
+Cel: pracodawca może odezwać się do pasującego kandydata, który nie aplikował, bez
+poznawania jego danych. Klika "zaproś", kandydat dostaje maila z linkiem do oferty
+i sam decyduje, czy się ujawni (aplikując).
+
+Jest: GET /api/employer/offers/matches/{offer_id} (kandydaci anonimowo, bez
+identyfikatorów) i wysyłka maili przez outbox.
+
+Do zrobienia:
+- Identyfikator kandydata w odpowiedzi /matches, którym pracodawca wskaże, kogo zaprasza.
+  Nie user_uuid ani file_uuid, tylko wartość ważna dla jednej oferty (np. podpisany
+  token), żeby nie dało się rozpoznać tej samej osoby w różnych ofertach.
+- Tabela zaproszeń (offer_id, candidate_id, created_at), para unikalna: jedno
+  zaproszenie na ofertę. W /matches oznaczać już zaproszonych.
+- Endpoint, np. POST /api/employer/offers/invite/{offer_id}; tylko dla widocznej oferty
+  i kandydata, który na nią nie aplikował.
+- Mail przez outbox: nowy rodzaj wpisu = zmiana CHECK outbox_kind w bazie
+  (jak w 003_dopasowanie_aplikacji.sql). Link prowadzi do oferty na FRONTEND_URL.
+- Limit zaproszeń na pracodawcę, żeby nie dało się spamować kandydatów.
+- Kandydat musi móc wyłączyć zaproszenia (ustawienie w profilu i link w mailu).
+- Do ustalenia: czy zaproszenia są domyślnie włączone, czy wymagają zgody kandydata.

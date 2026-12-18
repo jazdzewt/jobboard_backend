@@ -40,6 +40,7 @@ from app.models.schemas import (
     JobOfferResponse,
     JobOfferUpdateRequest,
     MatchingCandidatesResponse,
+    MatchPageParams,
     OfferDraftResponse,
     OfferExtendRequest,
     OfferSaveRequest,
@@ -299,7 +300,7 @@ async def list_matching_candidates(
     db: AsyncSession,
     company: CompanyEntity,
     offer_id: UUID,
-    limit: int,
+    params: MatchPageParams,
     ai_module_client: AIModuleClient,
 ) -> MatchingCandidatesResponse:
     """Zwraca anonimowo kandydatów pasujących do oferty, którzy na nią nie aplikowali.
@@ -316,10 +317,16 @@ async def list_matching_candidates(
     )
     with ai_errors("Offer", missing_is_pending=True):
         result = await ai_module_client.get_offer_matches(
-            company.id, offer.id, limit=limit, exclude_user_uuids=list(applicants)
+            company.id,
+            offer.id,
+            limit=params.limit,
+            offset=params.offset,
+            exclude_user_uuids=list(applicants),
         )
     # Schemat pomija identyfikatory kandydatów zwracane przez moduł AI.
-    return MatchingCandidatesResponse(pending=result["pending"], items=result["matches"])
+    return MatchingCandidatesResponse(
+        pending=result["pending"], total=result["total"], items=result["matches"]
+    )
 
 
 async def update_offer(

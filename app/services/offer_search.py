@@ -1,4 +1,4 @@
-"""Publiczne wyszukiwanie ofert i podgląd oferty.
+"""Publiczne wyszukiwanie ofert, podgląd oferty i oferty dopasowane do CV kandydata.
 
 Wszystkie filtry, sortowanie (trafność) i stronicowanie wykonuje wyszukiwarka modułu AI
 (``/search/offers``) jednym zapytaniem: skille, kategorie i doświadczenie na swoich
@@ -16,14 +16,26 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.ai_module import AIModuleClient
-from app.models.domain import CompanyEntity, JobOfferEntity, JobOfferStatus
+from app.models.domain import (
+    ApplicationEntity,
+    CompanyEntity,
+    CVFileEntity,
+    JobOfferEntity,
+    JobOfferStatus,
+    UserEntity,
+)
 from app.models.schemas import (
     JobOfferResponse,
+    MatchingOffer,
+    MatchingOffersResponse,
+    MatchPageParams,
+    MatchScores,
     OfferPublicResponse,
     OfferSearchItem,
     OfferSearchParams,
     OfferSearchResponse,
 )
+from app.resources.constants import OFFER_MATCHES_MAX_EXCLUSIONS
 from app.services.ai_errors import ai_errors
 
 
@@ -105,6 +117,61 @@ async def search_offers(
         for offer, company_name in rows
     ]
     return OfferSearchResponse(total=total, items=items)
+
+
+async def list_matching_offers(
+    db: AsyncSession, user: UserEntity, params: MatchPageParams, ai_module_client: AIModuleClient
+) -> MatchingOffersResponse:
+    """Zwraca oferty dopasowane do aktywnego CV kandydata, od najlepszego wyniku.
+
+    Wyniki liczy w tle moduł AI. Pomijane są oferty, na które kandydat już aplikował,
+    i te, których backend nie uznaje za widoczne (``total`` z modułu AI może je jeszcze liczyć).
+
+    Raises:
+        HTTPException: 404, gdy kandydat nie ma aktywnego CV, 409, gdy moduł AI jeszcze
+            go nie zapisał, 502/503, gdy moduł AI nie działa.
+    """
+    active_cv_id = await db.scalar(
+        select(CVFileEntity.id).where(
+            CVFileEntity.candidate_id == user.id, CVFileEntity.is_active.is_(True)
+        )
+    )
+    if active_cv_id is None:
+        raise HTTPException(404, "Active CV not found!")
+
+    applied = await db.scalars(
+        select(ApplicationEntity.offer_id)
+        .where(ApplicationEntity.candidate_id == user.id)
+        .limit(OFFER_MATCHES_MAX_EXCLUSIONS)
+    )
+    with ai_errors("CV", missing_is_pending=True):
+        result = await ai_module_client.get_cv_matches(
+            user.id,
+            limit=params.limit,
+            offset=params.offset,
+            exclude_offer_uuids=list(applied),
+        )
+
+    matches = {UUID(match["offer_uuid"]): match for match in result["matches"]}
+    if not matches:
+        return MatchingOffersResponse(pending=result["pending"], total=result["total"], items=[])
+
+    rows = await db.execute(
+        select(JobOfferEntity, CompanyEntity.name)
+        .join(CompanyEntity, CompanyEntity.id == JobOfferEntity.company_id)
+        .where(JobOfferEntity.id.in_(matches), offer_visible(datetime.now(UTC)))
+    )
+    offers = {offer.id: _offer_fields(offer, company_name) for offer, company_name in rows.all()}
+    return MatchingOffersResponse(
+        pending=result["pending"],
+        total=result["total"],
+        # Kolejność z modułu AI (od najlepszego wyniku).
+        items=[
+            MatchingOffer(**offers[offer_id], match=MatchScores.model_validate(match))
+            for offer_id, match in matches.items()
+            if offer_id in offers
+        ],
+    )
 
 
 async def get_public_offer(

@@ -62,11 +62,14 @@ APPLICATION_LIST_DEFAULT_LIMIT = 20
 APPLICATION_LIST_MAX_LIMIT = 50
 APPLICATION_LIST_MAX_OFFSET = 10_000
 
-# --- Kandydaci dopasowani do oferty (GET /api/employer/offers/matches/{offer_id}) ---
+# --- Dopasowania: kandydaci do oferty (GET /api/employer/offers/matches/{offer_id})
+# i oferty do CV kandydata (GET /api/offers/matches) ---
 
 OFFER_MATCHES_DEFAULT_LIMIT = 20
 # Tyle samo co największy limit /matches w module AI.
 OFFER_MATCHES_MAX_LIMIT = 100
+# Tyle samo co SEARCH_MAX_OFFSET w module AI.
+OFFER_MATCHES_MAX_OFFSET = 10_000
 # Tyle samo co MAX_MATCH_EXCLUSIONS w module AI.
 OFFER_MATCHES_MAX_EXCLUSIONS = 10_000
 

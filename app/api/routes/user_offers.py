@@ -1,4 +1,4 @@
-"""Publiczne endpointy ofert: wyszukiwanie z filtrami i podgląd oferty (bez logowania)."""
+"""Endpointy ofert: wyszukiwanie i podgląd (bez logowania) oraz oferty dopasowane do kandydata."""
 
 from typing import Annotated
 from uuid import UUID
@@ -8,11 +8,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.ai_module import AIModuleClient
 from app.database import get_db
-from app.dependencies import get_ai_module_client
-from app.models.schemas import OfferPublicResponse, OfferSearchParams, OfferSearchResponse
+from app.dependencies import get_ai_module_client, require_role
+from app.models.domain import UserEntity, UserRole
+from app.models.schemas import (
+    MatchingOffersResponse,
+    MatchPageParams,
+    OfferPublicResponse,
+    OfferSearchParams,
+    OfferSearchResponse,
+)
 from app.services import offer_search
 
 router = APIRouter()
+
+_candidate = require_role(UserRole.CANDIDATE)
 
 
 @router.get(
@@ -40,6 +49,29 @@ async def search_offers(
             502/503, gdy moduł AI nie działa.
     """
     return await offer_search.search_offers(db, params, ai_module_client)
+
+
+# Przed "/{offer_id}", bo inaczej "matches" trafiałoby tam jako id oferty.
+@router.get(
+    "/matches",
+    response_model=MatchingOffersResponse,
+    summary="Oferty dopasowane do własnego CV",
+)
+async def get_matching_offers(
+    params: Annotated[MatchPageParams, Query()],
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Zwraca oferty najlepiej dopasowane do aktywnego CV, z uzasadnieniem wyniku.
+
+    Bez ofert, na które kandydat już aplikował albo których wymagań nie spełnia.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma aktywnego
+            CV, 409, gdy moduł AI jeszcze kończy jego zapis, 502/503, gdy moduł AI nie działa.
+    """
+    return await offer_search.list_matching_offers(db, user, params, ai_module_client)
 
 
 @router.get(
