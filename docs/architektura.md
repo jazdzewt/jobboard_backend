@@ -44,8 +44,8 @@ jobboard_backend/
 │   │   ├── accounts.py          # Wspólne zakładanie i usuwanie kont
 │   │   ├── candidates.py, companies.py  # Profile i usuwanie kont danej roli
 │   │   ├── passwords.py, email_verification.py, mails.py
-│   │   ├── cvs.py               # CV: process, save, atrybuty, usuwanie
-│   │   ├── employer_offers.py   # Oferty: process, save, edycja, przedłużanie, zamykanie
+│   │   ├── cvs.py               # CV: lista, process, save, atrybuty, usuwanie
+│   │   ├── employer_offers.py   # Oferty: lista z liczbą aplikacji, process, save, edycja, przedłużanie, zamykanie
 │   │   ├── offer_search.py      # Publiczne wyszukiwanie i podgląd
 │   │   ├── applications.py      # Aplikacje: odpowiedzi, statusy, plik CV
 │   │   ├── outbox.py            # Dodawanie wpisów do outboxa
@@ -459,10 +459,12 @@ erDiagram
 | DELETE | `/api/employer/accounts/delete` | pracodawca | Usunięcie konta z firmą i ofertami |
 | GET, PATCH | `/api/employer/accounts/company` | pracodawca | Profil firmy |
 | GET, PUT, DELETE | `/api/employer/accounts/company/logo` | pracodawca | Logo firmy |
+| GET | `/api/cvs` | kandydat | Lista własnych CV |
 | POST | `/api/cvs/process` | kandydat ✉ | Wgranie PDF, propozycja atrybutów |
 | POST | `/api/cvs/save` | kandydat ✉ | Zapis CV |
 | GET, PATCH | `/api/cvs/attributes/{cv_id}` | kandydat | Atrybuty CV |
 | DELETE | `/api/cvs/delete/{cv_id}` | kandydat | Usunięcie CV |
+| GET | `/api/employer/offers` | pracodawca | Lista własnych ofert z liczbą aplikacji |
 | POST | `/api/employer/offers/process` | pracodawca ✉ | Dane oferty, propozycja atrybutów |
 | POST | `/api/employer/offers/save` | pracodawca ✉ | Zapis oferty |
 | GET, PATCH | `/api/employer/offers/attributes/{offer_id}` | pracodawca | Oferta z atrybutami, edycja |

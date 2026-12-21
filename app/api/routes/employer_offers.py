@@ -1,4 +1,4 @@
-"""Endpointy ofert pracy pracodawcy: przetworzenie treści przez moduł AI, zapis, edycja, przedłużanie, zamykanie i usuwanie."""
+"""Endpointy ofert pracy pracodawcy: lista własnych ofert, przetworzenie treści przez moduł AI, zapis, edycja, przedłużanie, zamykanie i usuwanie."""
 
 from typing import Annotated
 from uuid import UUID
@@ -19,6 +19,8 @@ from app.dependencies import (
 from app.models.domain import UserEntity, UserRole
 from app.models.schemas import (
     ApplicationQuestion,
+    EmployerOfferListParams,
+    EmployerOfferListResponse,
     JobOfferCreateRequest,
     JobOfferDetailsResponse,
     JobOfferResponse,
@@ -45,6 +47,25 @@ def _validate_form(form: list[ApplicationQuestion], blacklist_validator: InputVa
     for question in form:
         for text in (question.label, *question.options):
             validate_text(text, blacklist_validator)
+
+
+@router.get("", response_model=EmployerOfferListResponse, summary="Własne oferty")
+async def list_offers(
+    params: Annotated[EmployerOfferListParams, Query()],
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+):
+    """Zwraca oferty firmy od najnowszych, z liczbą aplikacji i nowych (nieotwartych) aplikacji.
+
+    Obejmuje oferty zaplanowane, wygasłe i zamknięte; ``is_visible`` mówi, czy
+    kandydaci widzą ofertę teraz. Treść i atrybuty oferty są w ``/attributes/{offer_id}``.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy.
+    """
+    company = await get_own_company(db, user)
+
+    return await offer_service.list_offers(db, company, params)
 
 
 @router.post(

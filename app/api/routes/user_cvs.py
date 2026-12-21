@@ -1,8 +1,9 @@
-"""Endpointy CV kandydata: wgranie PDF do szkicu atrybutów, zapis, edycja atrybutów i usuwanie CV."""
+"""Endpointy CV kandydata: lista własnych CV, wgranie PDF do szkicu atrybutów, zapis, edycja atrybutów i usuwanie CV."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,8 +17,10 @@ from app.models.schemas import (
     CVAttributesResponse,
     CVAttributesUpdateRequest,
     CVDraftResponse,
+    CVFileListResponse,
     CVFileResponse,
     CVSaveRequest,
+    PageParams,
 )
 from app.security.rate_limit import ai_module_rate_limit
 from app.services import cvs as cv_service
@@ -26,6 +29,22 @@ router = APIRouter()
 
 _candidate = require_role(UserRole.CANDIDATE)
 _verified_candidate = require_role(UserRole.CANDIDATE, verified_email=True)
+
+
+@router.get("", response_model=CVFileListResponse, summary="Własne CV")
+async def list_cvs(
+    params: Annotated[PageParams, Query()],
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+):
+    """Zwraca CV kandydata (metadane plików): najpierw aktywne, potem od najnowszych.
+
+    Atrybuty danego CV są w ``/attributes/{cv_id}``.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``.
+    """
+    return await cv_service.list_cvs(db, user, params)
 
 
 @router.post(

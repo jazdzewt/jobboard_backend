@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +30,10 @@ from app.models.schemas import (
     CVAttributesResponse,
     CVAttributesUpdateRequest,
     CVDraftResponse,
+    CVFileListResponse,
+    CVFileResponse,
     CVSaveRequest,
+    PageParams,
 )
 from app.resources.constants import (
     CV_DRAFT_TTL_SECONDS,
@@ -226,6 +229,22 @@ async def save_cv(
         logger.warning("Redis unavailable, CV draft %s not deleted", body.file_uuid)
 
     return cv
+
+
+async def list_cvs(db: AsyncSession, user: UserEntity, params: PageParams) -> CVFileListResponse:
+    """Zwraca CV kandydata: najpierw aktywne, potem pozostałe od najnowszych."""
+    own = CVFileEntity.candidate_id == user.id
+    total = await db.scalar(select(func.count()).select_from(CVFileEntity).where(own))
+    cvs = await db.scalars(
+        select(CVFileEntity)
+        .where(own)
+        .order_by(CVFileEntity.is_active.desc(), CVFileEntity.created_at.desc(), CVFileEntity.id)
+        .limit(params.limit)
+        .offset(params.offset)
+    )
+    return CVFileListResponse(
+        total=total or 0, items=[CVFileResponse.model_validate(cv) for cv in cvs.all()]
+    )
 
 
 async def _get_own_cv(db: AsyncSession, user: UserEntity, cv_id: UUID) -> CVFileEntity:

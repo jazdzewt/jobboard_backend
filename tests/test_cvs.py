@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.clients import antivirus
@@ -540,3 +541,64 @@ def test_update_cv_attributes_as_employer_returns_403(session, ai) -> None:
     response = client.patch(f"{URL}/attributes/{uuid4()}", json={}, headers=bearer(user))
 
     assert response.status_code == 403
+
+
+# --- lista własnych CV ---
+
+
+def _cv(user: UserEntity, *, is_active: bool) -> CVFileEntity:
+    return CVFileEntity(
+        id=uuid4(),
+        candidate_id=user.id,
+        filename="cv_jan.pdf",
+        storage_path=f"cvs/{user.id}/{uuid4()}.pdf",
+        is_active=is_active,
+        consent_at=datetime.now(UTC),
+        created_at=datetime.now(UTC),
+    )
+
+
+def _with_cvs(session: MagicMock, total: int, cvs: list[CVFileEntity]) -> None:
+    session.scalar = AsyncMock(return_value=total)
+    result = MagicMock()
+    result.all.return_value = cvs
+    session.scalars = AsyncMock(return_value=result)
+
+
+def test_list_cvs_returns_own_cvs_active_first(candidate, session) -> None:
+    active, older = _cv(candidate, is_active=True), _cv(candidate, is_active=False)
+    _with_cvs(session, 2, [active, older])
+
+    response = client.get(URL, params={"limit": 5, "offset": 0}, headers=bearer(candidate))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert [(item["id"], item["is_active"]) for item in body["items"]] == [
+        (str(active.id), True),
+        (str(older.id), False),
+    ]
+    assert "storage_path" not in body["items"][0]
+
+    statement = session.scalars.await_args.args[0]
+    sql = str(statement.compile(dialect=postgresql.dialect()))
+    assert "cv_files.candidate_id" in sql
+    assert sql.split("ORDER BY ")[1].startswith("cv_files.is_active DESC, cv_files.created_at DESC")
+    assert candidate.id in statement.compile(dialect=postgresql.dialect()).params.values()
+    assert statement._limit == 5
+
+
+def test_list_cvs_without_cvs_returns_empty_page(candidate, session) -> None:
+    _with_cvs(session, 0, [])
+
+    response = client.get(URL, headers=bearer(candidate))
+
+    assert response.status_code == 200
+    assert response.json() == {"total": 0, "items": []}
+
+
+def test_list_cvs_as_employer_returns_403(session) -> None:
+    user = make_user(UserRole.EMPLOYER, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert client.get(URL, headers=bearer(user)).status_code == 403

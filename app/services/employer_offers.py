@@ -21,13 +21,14 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.ai_module import AIModuleClient, AIServiceResponseError
 from app.models.domain import (
     ApplicationEntity,
+    ApplicationStatus,
     CompanyEntity,
     JobOfferEntity,
     JobOfferStatus,
@@ -35,6 +36,9 @@ from app.models.domain import (
     WorkMode,
 )
 from app.models.schemas import (
+    EmployerOfferItem,
+    EmployerOfferListParams,
+    EmployerOfferListResponse,
     JobOfferCreateRequest,
     JobOfferDetailsResponse,
     JobOfferResponse,
@@ -242,6 +246,49 @@ async def delete_offer(db: AsyncSession, company: CompanyEntity, offer_id: UUID)
 
     enqueue(db, OutboxKind.OFFER, offer_id, company.id)
     await db.commit()
+
+
+async def list_offers(
+    db: AsyncSession, company: CompanyEntity, params: EmployerOfferListParams
+) -> EmployerOfferListResponse:
+    """Zwraca oferty firmy, od najnowszych, z liczbą wszystkich i nowych aplikacji.
+
+    Obejmuje oferty zaplanowane, wygasłe i zamknięte; ``status`` zawęża listę
+    do ofert z tym statusem w bazie (wygasła oferta ma nadal status ``active``).
+    """
+    conditions = [JobOfferEntity.company_id == company.id]
+    if params.status is not None:
+        conditions.append(JobOfferEntity.status == params.status)
+
+    total = await db.scalar(select(func.count()).select_from(JobOfferEntity).where(*conditions))
+    applications_count = func.count(ApplicationEntity.id)
+    new_applications_count = func.count(ApplicationEntity.id).filter(
+        ApplicationEntity.status == ApplicationStatus.SUBMITTED
+    )
+    rows = await db.execute(
+        select(JobOfferEntity, applications_count, new_applications_count)
+        .outerjoin(ApplicationEntity, ApplicationEntity.offer_id == JobOfferEntity.id)
+        .where(*conditions)
+        .group_by(JobOfferEntity.id)
+        .order_by(JobOfferEntity.created_at.desc(), JobOfferEntity.id)
+        .limit(params.limit)
+        .offset(params.offset)
+    )
+
+    now = datetime.now(UTC)
+    items = [
+        EmployerOfferItem(
+            **JobOfferResponse.model_validate(offer).model_dump(),
+            is_visible=(
+                offer.status == JobOfferStatus.ACTIVE
+                and offer.active_from <= now < offer.expires_at
+            ),
+            applications_count=count,
+            new_applications_count=new_count,
+        )
+        for offer, count, new_count in rows.all()
+    ]
+    return EmployerOfferListResponse(total=total or 0, items=items)
 
 
 async def _get_offer(db: AsyncSession, company: CompanyEntity, offer_id: UUID) -> JobOfferEntity:

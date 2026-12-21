@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.clients.ai_module import AIServiceError, AIServiceResponseError
@@ -1022,3 +1023,87 @@ def test_update_offer_guard_commit_does_not_save_changes(employer, session, ai) 
 
     assert _patch(user, offer.id, title="Nowy").status_code == 200
     assert titles == ["Python developer", "Nowy"]
+
+
+# --- lista własnych ofert ---
+
+
+def _list_offers(user: UserEntity, **params):
+    return client.get(URL, params=params, headers=bearer(user))
+
+
+def _with_offer_rows(session: MagicMock, company: CompanyEntity, total: int, rows: list) -> None:
+    """``scalar`` zwraca firmę i liczbę ofert, ``execute`` oferty z licznikami aplikacji."""
+    session.scalar = AsyncMock(side_effect=[company, total])
+    result = MagicMock()
+    result.all.return_value = rows
+    session.execute = AsyncMock(return_value=result)
+
+
+def test_list_offers_returns_offers_with_application_counts(employer, session) -> None:
+    user, company = employer
+    now = datetime.now(UTC)
+    visible = _saved_offer(company)
+    expired = _saved_offer(
+        company, active_from=now - timedelta(days=40), expires_at=now - timedelta(days=1)
+    )
+    planned = _saved_offer(
+        company, active_from=now + timedelta(days=1), expires_at=now + timedelta(days=30)
+    )
+    closed = _saved_offer(company, status="closed")
+    _with_offer_rows(
+        session, company, 4, [(visible, 5, 2), (expired, 1, 0), (planned, 0, 0), (closed, 3, 1)]
+    )
+
+    response = _list_offers(user)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 4
+    assert [item["id"] for item in body["items"]] == [
+        str(offer.id) for offer in (visible, expired, planned, closed)
+    ]
+    assert [item["is_visible"] for item in body["items"]] == [True, False, False, False]
+    assert [item["applications_count"] for item in body["items"]] == [5, 1, 0, 3]
+    assert [item["new_applications_count"] for item in body["items"]] == [2, 0, 0, 1]
+    assert "description" not in body["items"][0]
+
+
+def test_list_offers_query_counts_new_applications_and_filters_status(employer, session) -> None:
+    user, company = employer
+    _with_offer_rows(session, company, 0, [])
+
+    response = _list_offers(user, status="closed", limit=5, offset=10)
+
+    assert response.status_code == 200
+    assert response.json() == {"total": 0, "items": []}
+    statement = session.execute.await_args.args[0]
+    sql = str(statement.compile(dialect=postgresql.dialect()))
+    assert "LEFT OUTER JOIN applications" in sql
+    assert "FILTER (WHERE applications.status" in sql
+    assert "job_offers.company_id" in sql and "job_offers.status" in sql
+    params = statement.compile(dialect=postgresql.dialect()).params
+    assert company.id in params.values()
+    assert "closed" in [str(value) for value in params.values()]
+    assert statement._limit == 5 and statement._offset == 10
+
+
+def test_list_offers_without_company_returns_404(employer, session) -> None:
+    user, _ = employer
+    session.scalar = AsyncMock(return_value=None)
+
+    assert _list_offers(user).status_code == 404
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"offset": -1}, {"status": "expired"}])
+def test_list_offers_rejects_invalid_params(employer, params) -> None:
+    user, _ = employer
+
+    assert _list_offers(user, **params).status_code == 422
+
+
+def test_list_offers_as_candidate_returns_403(session) -> None:
+    user = make_user(UserRole.CANDIDATE, "hash")
+    session.get = AsyncMock(return_value=user)
+
+    assert _list_offers(user).status_code == 403

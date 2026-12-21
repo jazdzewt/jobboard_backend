@@ -486,6 +486,32 @@ Dodanie CV odbywa się w dwóch krokach:
 
 Nowo zapisane CV staje się **aktywne**, a poprzednie aktywne CV jest dezaktywowane. Kandydat ma maks. jedno aktywne CV.
 
+### `GET /api/cvs`: własne CV
+
+**Dostęp:** kandydat.
+**Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000).
+
+Najpierw aktywne CV, potem pozostałe od najnowszych. Atrybuty CV zwraca [`GET /api/cvs/attributes/{cv_id}`](#get-apicvsattributescv_id-atrybuty-cv).
+
+**Odpowiedź `200`:** `CVFileListResponse`
+
+```json
+{
+  "total": 2,
+  "items": [
+    {
+      "id": "…",
+      "filename": "cv_jan.pdf",
+      "is_active": true,
+      "consent_at": "2026-12-12T10:00:00Z",
+      "created_at": "2026-12-12T10:01:00Z"
+    }
+  ]
+}
+```
+
+---
+
 ### `POST /api/cvs/process`: wgranie PDF i propozycja atrybutów
 
 **Dostęp:** kandydat + potwierdzony e-mail.
@@ -633,6 +659,52 @@ Usuwa CV z bazy, a w tle z modułu AI i magazynu plików. Działa też, gdy modu
 ## 6. Oferty pracodawcy (`/api/employer/offers`)
 
 Dodanie oferty to te same dwa kroki co przy CV: `/process` → `/save`. Wszystkie endpointy zwracają `404` (`Company not found!`), gdy pracodawca nie ma firmy.
+
+### `GET /api/employer/offers`: własne oferty
+
+**Dostęp:** pracodawca.
+**Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000), opcjonalnie `status` (`draft` / `active` / `closed`).
+
+Od najnowszych, także oferty zaplanowane, wygasłe i zamknięte. Wygasła oferta ma nadal status `active`, a `is_visible` mówi, czy kandydaci widzą ją teraz. Pozycje nie mają opisu, formularza ani atrybutów, te zwraca [`GET /api/employer/offers/attributes/{offer_id}`](#get-apiemployeroffersattributesoffer_id-własna-oferta-z-atrybutami).
+
+**Odpowiedź `200`:** `EmployerOfferListResponse`
+
+```json
+{
+  "total": 1,
+  "items": [
+    {
+      "id": "…",
+      "title": "Python Developer",
+      "work_mode": "hybrid",
+      "city": "Kraków",
+      "contract_type": "uop",
+      "salary_min": "12000.00",
+      "salary_max": "16000.00",
+      "salary_currency": "PLN",
+      "salary_period": "month",
+      "status": "active",
+      "active_from": "2026-12-20T07:00:00Z",
+      "expires_at": "2027-01-31T22:59:00Z",
+      "created_at": "2026-12-18T10:00:00Z",
+      "is_visible": false,
+      "applications_count": 12,
+      "new_applications_count": 3
+    }
+  ]
+}
+```
+
+| Pole | Opis |
+|---|---|
+| `applications_count` | wszystkie aplikacje na ofertę |
+| `new_applications_count` | aplikacje jeszcze nieotwarte przez pracodawcę (status `submitted`) |
+
+| Kod | Kiedy |
+|---|---|
+| 422 | niepoprawne `limit`, `offset` albo `status` |
+
+---
 
 ### `POST /api/employer/offers/process`: dane oferty i propozycja atrybutów
 

@@ -360,6 +360,13 @@ class CVFileResponse(BaseModel):
     created_at: datetime
 
 
+class CVFileListResponse(BaseModel):
+    """Strona własnych CV kandydata."""
+
+    total: int
+    items: list[CVFileResponse]
+
+
 def _reject_nulls(model: BaseModel, fields: tuple[str, ...]) -> None:
     """Zgłasza błąd, gdy któreś z wymaganych pól częściowej zmiany wysłano jako ``null``.
 
@@ -667,6 +674,36 @@ class JobOfferDetailsResponse(JobOfferResponse):
     experience: str | None
 
 
+class EmployerOfferItem(BaseModel):
+    """Własna oferta pracodawcy na liście, z liczbą aplikacji; bez opisu i formularza."""
+
+    id: UUID
+    title: str
+    work_mode: WorkMode
+    city: str | None
+    contract_type: ContractType
+    salary_min: Decimal
+    salary_max: Decimal
+    salary_currency: str
+    salary_period: SalaryPeriod
+    status: JobOfferStatus
+    active_from: datetime
+    expires_at: datetime
+    created_at: datetime
+    # Czy kandydaci widzą teraz ofertę (``active`` i w okresie publikacji).
+    is_visible: bool
+    applications_count: int
+    # Aplikacje jeszcze nieotwarte przez pracodawcę (status ``submitted``).
+    new_applications_count: int
+
+
+class EmployerOfferListResponse(BaseModel):
+    """Strona własnych ofert pracodawcy."""
+
+    total: int
+    items: list[EmployerOfferItem]
+
+
 class OfferSearchParams(BaseModel):
     """Filtry wyszukiwania ofert (``GET /api/offers/search``); wszystkie są opcjonalne.
 
@@ -766,10 +803,16 @@ class ApplicationAnswer(BaseModel):
 
 
 class PageParams(BaseModel):
-    """Stronicowanie list aplikacji."""
+    """Stronicowanie list aplikacji, CV i ofert pracodawcy."""
 
     limit: int = Field(default=APPLICATION_LIST_DEFAULT_LIMIT, ge=1, le=APPLICATION_LIST_MAX_LIMIT)
     offset: int = Field(default=0, ge=0, le=APPLICATION_LIST_MAX_OFFSET)
+
+
+class EmployerOfferListParams(PageParams):
+    """Stronicowanie i filtr listy własnych ofert pracodawcy."""
+
+    status: JobOfferStatus | None = None
 
 
 class EmployerApplicationListParams(PageParams):
