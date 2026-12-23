@@ -79,6 +79,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="JobBoard backend API",
+    description="Moduł biznesowy portalu ofert pracy",
     lifespan=lifespan,
     debug=settings.debug,
     # Zbanowane adresy IP (zob. app.security.rate_limit) są odrzucane na wszystkich endpointach.
