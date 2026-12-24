@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from app.api.routes import (
+    admin,
     auth,
     constants,
     employer_accounts,
@@ -147,6 +148,7 @@ app.include_router(
     tags=["Employer applications"],
     dependencies=_rate_limited,
 )
+app.include_router(admin.router, prefix="/api/admin", tags=["Admin"], dependencies=_rate_limited)
 app.include_router(
     constants.router, prefix="/api/constants", tags=["Constants"], dependencies=_rate_limited
 )

@@ -13,7 +13,14 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.clients.ai_module import AIServiceError, AIServiceResponseError
 from app.main import app
-from app.models.domain import CompanyEntity, JobOfferEntity, OutboxKind, UserEntity, UserRole
+from app.models.domain import (
+    CompanyApprovalStatus,
+    CompanyEntity,
+    JobOfferEntity,
+    OutboxKind,
+    UserEntity,
+    UserRole,
+)
 from app.resources.constants import (
     AI_MODULE_RATE_LIMIT,
     OFFER_DRAFT_TTL_SECONDS,
@@ -69,7 +76,11 @@ def employer(session) -> tuple[UserEntity, CompanyEntity]:
     """Zalogowany pracodawca i jego firma zwracana przez atrapę sesji."""
     user = make_user(UserRole.EMPLOYER, "hash")
     company = CompanyEntity(
-        id=uuid4(), owner_user_id=user.id, name="Firma", contact_email="kontakt@firma.pl"
+        id=uuid4(),
+        owner_user_id=user.id,
+        name="Firma",
+        contact_email="kontakt@firma.pl",
+        approval_status=CompanyApprovalStatus.APPROVED,
     )
     session.get = AsyncMock(return_value=user)
     session.scalar = AsyncMock(return_value=company)
@@ -96,6 +107,18 @@ def _save(user: UserEntity, offer_uuid: UUID, **overrides):
         json={"offer_uuid": str(offer_uuid)} | SAVE_BODY | overrides,
         headers=bearer(user),
     )
+
+
+@pytest.mark.parametrize("status", ["pending", "rejected"])
+def test_company_must_be_approved_to_add_offers(employer, ai, status) -> None:
+    user, company = employer
+    company.approval_status = CompanyApprovalStatus(status)
+
+    for response in (_process(user), _save(user, uuid4())):
+        assert response.status_code == 403
+        assert response.json() == {"detail": "Company is not approved!"}
+    ai.process_offer.assert_not_awaited()
+    ai.save_offer.assert_not_awaited()
 
 
 # --- /process ---

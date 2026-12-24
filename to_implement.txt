@@ -11,14 +11,14 @@ Tylko rzeczy niezrobione. Opis tego, co już działa: docs/architektura.md i doc
      5. Strony frontendu z linków w mailach
   B. Wiarygodność pracodawców
      6. NIP wymagany i weryfikowany w rejestrze
-     7. Zatwierdzanie kont pracodawców przez admina
-     8. Czy konto należy do firmy z NIP-u
+     7. Czy konto należy do firmy z NIP-u
   C. Logowanie i konta
-     9. Refresh tokeny
-    10. Token w ciasteczku httpOnly
-    11. Konta: drobniejsze sprawy
+     8. Refresh tokeny
+     9. Token w ciasteczku httpOnly
+    10. Konta: drobniejsze sprawy
   D. Nowe funkcje
-    12. Zaproszenie kandydata do aplikowania
+    11. Zaproszenie kandydata do aplikowania
+    12. Panel admina: dalsze kroki
   E. Utrzymanie
     13. Outbox i spójność z modułem AI
     14. Osierocone pliki CV sprzed outboxa
@@ -85,7 +85,7 @@ Od najważniejszego:
   logowanie. Ewentualnie CAPTCHA po kilku próbach zamiast twardej blokady.
 
 Może poczekać:
-- Odbanowanie przez admina: endpoint w admin.py (pliku jeszcze nie ma), przyjmuje IP,
+- Odbanowanie przez admina: endpoint w app/api/routes/admin.py, przyjmuje IP,
   liczy HMAC (client_id) i usuwa klucze ban:<hmac> oraz ratelimit:violations:<hmac>.
 - Gdy Redis nie działa, każde chronione żądanie czeka ~1 s (redis_timeout) na każde
   sprawdzenie. Zapamiętać awarię i przez np. 30 s nie pytać Redisa.
@@ -104,7 +104,7 @@ Może poczekać:
 B. WIARYGODNOŚĆ PRACODAWCÓW
 ===========================
 Docelowo: potwierdzony e-mail (jest) + istniejący NIP z REGON (pkt 6) + ręczna akceptacja
-przez admina (pkt 7), a zgodność domeny e-maila jako podpowiedź dla admina (pkt 8).
+przez admina (jest), a zgodność domeny e-maila jako podpowiedź dla admina (pkt 7).
 
 6. NIP wymagany i weryfikowany w rejestrze
 ------------------------------------------
@@ -132,43 +132,10 @@ Teraz NIP jest opcjonalny i sprawdzana jest tylko cyfra kontrolna.
 - Konsekwencja: rejestracja niemożliwa dla firm zagranicznych i osób prywatnych.
 
 
-7. Zatwierdzanie kont pracodawców przez admina
-----------------------------------------------
-Cel: konto pracodawcy staje się aktywne dopiero, gdy zatwierdzi je admin.
-
-- Najpierw router admin.py z require_role(UserRole.ADMIN). Konto admina zakłada
-  scripts/create_admin_account.py; ewentualnie kolejni admini przez
-  POST /api/admin/accounts.
-- Model (companies, bo zatwierdzana jest firma): approval_status
-  (pending / approved / rejected, domyślnie pending), approval_decided_at,
-  approval_decided_by (id admina), rejection_reason (NULL).
-  Nie używać users.is_blocked: blokada to co innego i uniemożliwia logowanie.
-- Istniejące firmy oznaczyć w bazie jako approved, żeby nie odciąć działających kont.
-- Przed zatwierdzeniem pracodawca może się logować, potwierdzić e-mail, uzupełnić profil
-  firmy i usunąć konto, ale nie może dodawać ofert (/process i /save -> 403).
-  Sprawdzenie obok verified_email=True, np. osobna zależność require_approved_employer.
-- Endpointy (tylko admin):
-  - GET  /api/admin/employers?status=pending       (firma, NIP, e-mail, data rejestracji,
-                                                    czy e-mail jest potwierdzony)
-  - POST /api/admin/employers/{company_id}/approve
-  - POST /api/admin/employers/{company_id}/reject  (body: reason)
-  Zatwierdzać dopiero po potwierdzeniu e-maila, inaczej 409.
-- Status i powód odrzucenia widoczne dla pracodawcy w GET /api/employer/accounts/company.
-- Maile przez outbox (nowy rodzaj wpisu): do pracodawcy o decyzji, ewentualnie do admina
-  o nowym zgłoszeniu.
-- Pomoc przy decyzji: dane z REGON (pkt 6) i zgodność domeny e-maila (pkt 8).
-- Testy: 403 przed zatwierdzeniem, dostęp tylko dla admina, zatwierdzenie odblokowuje oferty.
-- Do ustalenia:
-  - czy odrzucony pracodawca może poprawić dane i zgłosić się ponownie,
-  - czy zmiana nazwy firmy po zatwierdzeniu wymaga ponownej akceptacji (inaczej
-    zatwierdzona firma może zmienić nazwę na cudzą),
-  - czy da się cofnąć zatwierdzenie i co wtedy z opublikowanymi ofertami.
-
-
-8. Czy konto należy do firmy z NIP-u
+7. Czy konto należy do firmy z NIP-u
 ------------------------------------
 Sam poprawny NIP dowodzi tylko, że firma istnieje, a nie że rejestrujący ją reprezentuje
-(każdy może wpisać NIP dużej firmy). Najpewniejsza jest akceptacja przez admina (pkt 7).
+(każdy może wpisać NIP dużej firmy). Najpewniejsza jest akceptacja przez admina (jest).
 Dodatkowo:
 
 - Porównanie domeny e-maila ze stroną www / e-mailem z raportu GUS REGON. Te pola są
@@ -180,7 +147,7 @@ Dodatkowo:
 C. LOGOWANIE I KONTA
 ====================
 
-9. Refresh tokeny
+8. Refresh tokeny
 -----------------
 Teraz: JWT ważny 60 min i ponowne logowanie po wygaśnięciu. Wylogowanie jednego
 urządzenia nie unieważnia tokenu: frontend go tylko usuwa, a skopiowany działa do
@@ -192,7 +159,7 @@ wygaśnięcia (POST /api/auth/logout-all unieważnia wszystkie naraz).
 - Koszt: mniej więcej drugie tyle pracy co obecne logowanie.
 
 
-10. Token w ciasteczku httpOnly
+9. Token w ciasteczku httpOnly
 -------------------------------
 - Nagłówek "Authorization: Bearer ..." jest najprostszy i tak działa Swagger, ale token
   trzymany w JS jest podatny na kradzież przez XSS.
@@ -201,7 +168,7 @@ wygaśnięcia (POST /api/auth/logout-all unieważnia wszystkie naraz).
 - Propozycja: obsłużyć oba sposoby; backend czyta token z ciasteczka albo z nagłówka.
 
 
-11. Konta: drobniejsze sprawy
+10. Konta: drobniejsze sprawy
 -----------------------------
 - Rejestracja nie zdradza już, że adres ma konto, ale można zarejestrować cudzy adres
   i spróbować się zalogować: udane logowanie oznacza, że był wolny. Rozwiązanie: logowanie
@@ -215,7 +182,7 @@ wygaśnięcia (POST /api/auth/logout-all unieważnia wszystkie naraz).
 D. NOWE FUNKCJE
 ===============
 
-12. Zaproszenie kandydata do aplikowania
+11. Zaproszenie kandydata do aplikowania
 ----------------------------------------
 Cel: pracodawca może odezwać się do pasującego kandydata, który nie aplikował, bez
 poznawania jego danych. Klika "zaproś", kandydat dostaje maila z linkiem do oferty
@@ -237,13 +204,24 @@ identyfikatorów) i wysyłka maili przez outbox.
 - Do ustalenia: czy zaproszenia są domyślnie włączone, czy wymagają zgody kandydata.
 
 
+12. Panel admina: dalsze kroki
+------------------------------
+- Logi obu aplikacji: nie w panelu, tylko gotowym narzędziem dostępnym z serwera albo przez
+  VPN: Dozzle (podgląd na żywo) albo Grafana z Lokim (historia i szukanie). Logi zawierają
+  dane osobowe, więc ustalić czas przechowywania.
+- Drugi składnik logowania (TOTP) dla kont adminów.
+- Mail do admina o nowej firmie do oceny. Teraz trzeba samemu zaglądać do
+  GET /api/admin/companies?status=pending.
+- Dane firmy z REGON (pkt 6) i zgodność domeny e-maila (pkt 7) przy ocenie firmy.
+
+
 E. UTRZYMANIE
 =============
 
 13. Outbox i spójność z modułem AI
 ----------------------------------
-- Monitoring: alert na wpisy z dużym attempts
-  (SELECT * FROM outbox WHERE attempts >= 10), ewentualnie w /api/health.
+- Alert na zaległe wpisy. Listę widzi admin (GET /api/admin/outbox), ale musi sam do niej
+  zajrzeć.
 - Gdy moduł AI przyjmie /save, ale jego worker ostatecznie nie zapisze rekordu, wpis
   jest ponawiany co 10 min bez końca (ERROR w logach od 10. próby). Backend nie ma
   z czego odtworzyć rekordu; trzeba dodać ofertę/CV od nowa.

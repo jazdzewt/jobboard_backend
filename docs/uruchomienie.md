@@ -103,6 +103,13 @@ Jeśli Twoja baza powstała przed zmianą rejestracji (mail „masz już konto�
 Get-Content docs\migracje\004_mail_o_istniejacym_koncie.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
 ```
 
+Tak samo, jeśli powstała przed dodaniem panelu admina. **Bez tego skryptu nie działają konta pracodawców ani
+wyszukiwanie ofert.** Zawiera też zmianę z `004`, więc wystarczy on sam. Istniejące firmy zostają zatwierdzone:
+
+```powershell
+Get-Content docs\migracje\005_panel_admina.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
+```
+
 Starsze skrypty (001–003) są tylko w historii gita, przed commitem `bc86ea0`.
 
 Rolę aplikacji zakłada kontener bazy, ale tylko przy pierwszym starcie z pustym wolumenem. Jeśli baza już
@@ -115,7 +122,8 @@ docker compose exec db sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -f /docker-
 Razem z API działa pętla outboxa (`app/workers/outbox_worker.py`), osobnego procesu nie trzeba.
 W tle wysyła do modułu AI i SeaweedFS zmiany zapisane w bazie, np. zamknięcie oferty albo
 usunięcie konta, i ponawia je, gdy któryś z nich nie działa. Czekające wpisy są w tabeli `outbox`
-(`attempts` to liczba nieudanych prób, `last_error` ostatni błąd).
+(`attempts` to liczba nieudanych prób, `last_error` ostatni błąd). Zaległe pokazuje adminowi
+`GET /api/admin/outbox`.
 
 Przy pierwszym starcie ClamAV pobiera bazę sygnatur (około 300 MB), więc jest gotowy
 dopiero po kilku minutach. Stan kontenerów:
@@ -132,7 +140,7 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 | Adres                               | Co                                                    |
 |-------------------------------------|-------------------------------------------------------|
 | http://127.0.0.1:8000/docs          | Swagger, gdy `API_DOCS=true` w `.env`                 |
-| http://127.0.0.1:8000/api/health    | Stan bazy, ClamAV, Redisa i SeaweedFS                 |
+| http://127.0.0.1:8000/api/health    | Czy API i jego usługi działają (samo `ok` / `error`)  |
 | http://localhost:8025               | Mailpit, podgląd wysłanych maili                      |
 | `localhost:5433`                    | PostgreSQL (dane logowania z `.env`)                  |
 | `localhost:3310`                    | clamd (ClamAV) po TCP                                 |
@@ -177,11 +185,11 @@ Istniejącego konta skrypt nie zmienia w admina.
 4. Swagger dołącza token do kolejnych żądań, np. `GET /api/auth/me`. Token jest ważny
    `ACCESS_TOKEN_MINUTES` minut (60, w `app/resources/constants.py`), potem trzeba zalogować się ponownie.
 
-`/api/health` zwraca `200`, gdy baza, ClamAV, Redis i SeaweedFS odpowiadają, a `503`, gdy któreś nie:
+Nowa firma może dodawać oferty dopiero, gdy zatwierdzi ją admin: `GET /api/admin/companies?status=pending`,
+potem `PUT /api/admin/companies/approve/{company_id}`.
 
-```json
-{ "status": "ok", "checks": { "database": "ok", "clamav": "ok", "redis": "ok", "storage": "ok" } }
-```
+`/api/health` zwraca `200`, gdy baza, ClamAV, Redis i SeaweedFS odpowiadają, a `503`, gdy któreś nie.
+Które, widać po zalogowaniu na konto admina w `GET /api/admin/health`, razem ze stanem modułu AI.
 
 ### Na produkcji
 
@@ -200,6 +208,7 @@ Istniejącego konta skrypt nie zmienia w admina.
 
 ### Jak są zorganizowane
 
+- `tests/test_admin.py` testuje panel admina, w tym to, że każdy jego endpoint odrzuca inne role.
 - `tests/test_health.py` testuje `/api/health`. Sprawdzenia bazy i ClamAV są
   podmienione na fałszywe, więc kontenery nie są potrzebne.
 - `tests/test_antivirus.py` testuje klienta ClamAV (`app/clients/antivirus.py`) na atrapie
@@ -234,15 +243,17 @@ docker compose down -v     # usuwa też wolumeny: baza i pliki w SeaweedFS od ze
 | Rejestracja na zajęty adres zwraca `500`, w logach błąd `outbox_kind` | Uruchom `docs/migracje/004_mail_o_istniejacym_koncie.sql` (zob. punkt 3). |
 | Przeglądarka blokuje żądania frontendu (błąd CORS) | `FRONTEND_URL` w `.env` jest inny niż adres, pod którym działa frontend (liczy się też port). |
 | `/docs` zwraca 404 | Brak `API_DOCS=true` w `.env`. |
-| `/api/health` pokazuje `error` | Opis błędu jest w logach API. |
+| `column companies.approval_status does not exist` | Uruchom `docs/migracje/005_panel_admina.sql` (zob. punkt 3). |
+| `Company is not approved!` (403) | Firmę musi zatwierdzić admin (zob. punkt 4). |
+| `/api/health` pokazuje `error` | Która usługa nie działa, pokazuje `/api/admin/health`, a opis błędu jest w logach API. |
 | CV i oferty zwracają `503`, a w logach jest `AI service rejected the API key` | `AI_API_KEY` w `.env` backendu i modułu AI są różne. |
 | `Email address is not verified!` (403) | Przed dodaniem CV albo oferty trzeba potwierdzić e-mail (zob. punkt 4). |
 | Mail z resetem nie przychodzi | Kontener `mailpit` nie działa albo `MAIL_*` są złe: zobacz `last_error` w tabeli `outbox` i logi API. Dla nieistniejącego konta mail celowo nie wychodzi, a odpowiedź jest taka sama. |
 | Błąd połączenia z bazą przy starcie API | Kontener `db` nie działa (`docker compose ps`) albo `DATABASE_URL` ma zły port, hasło lub nazwę bazy. |
 | `password authentication failed` albo `role … does not exist` | Baza nie ma jeszcze roli `APP_DB_USER` albo ma ona inne hasło niż w `.env`. Uruchom `start.py` albo `app_role.sql` ręcznie (zob. punkt 3). |
-| `/api/health` pokazuje błąd `redis` | Kontener `redis` nie działa (`docker compose ps`) albo `REDIS_URL` ma zły port lub hasło. Aplikacja działa dalej, ale limity liczy w pamięci, bez banów, a każde chronione żądanie czeka około 1 s na timeout. |
-| `/api/health` pokazuje błąd `clamav` | ClamAV jeszcze pobiera sygnatury (poczekaj na `healthy`) albo kontener się restartuje przez brak pamięci (`docker compose logs clamav`). |
-| `/api/health` pokazuje błąd `storage` | Kontener `seaweedfs` nie działa (`docker compose logs seaweedfs`), `S3_ENDPOINT_URL` ma zły port albo klucze `S3_*` w `.env` zmieniono bez restartu kontenera. Gdy SeaweedFS nie działał przy starcie API, bucket nie powstał: zrestartuj API. |
+| `/api/admin/health` pokazuje błąd `redis` | Kontener `redis` nie działa (`docker compose ps`) albo `REDIS_URL` ma zły port lub hasło. Aplikacja działa dalej, ale limity liczy w pamięci, bez banów, a każde chronione żądanie czeka około 1 s na timeout. |
+| `/api/admin/health` pokazuje błąd `clamav` | ClamAV jeszcze pobiera sygnatury (poczekaj na `healthy`) albo kontener się restartuje przez brak pamięci (`docker compose logs clamav`). |
+| `/api/admin/health` pokazuje błąd `storage` | Kontener `seaweedfs` nie działa (`docker compose logs seaweedfs`), `S3_ENDPOINT_URL` ma zły port albo klucze `S3_*` w `.env` zmieniono bez restartu kontenera. Gdy SeaweedFS nie działał przy starcie API, bucket nie powstał: zrestartuj API. |
 | `S3_ACCESS_KEY is not set in .env` przy `docker compose up` | Brak kluczy `S3_*` w `.env`. Wygeneruj je (zob. punkt 2). |
 | Port 5433, 3310, 6380, 8333 lub 8000 zajęty | Inny proces już go używa. Zatrzymaj go albo zmień `POSTGRES_PORT` / `CLAMAV_PORT` / `REDIS_PORT` / `S3_PORT` w `.env` (i `DATABASE_URL` / `REDIS_URL` / `S3_ENDPOINT_URL`). |
 

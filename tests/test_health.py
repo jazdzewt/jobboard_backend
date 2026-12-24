@@ -3,8 +3,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes import health as health_route
 from app.main import app
+from app.services import health as health_service
 
 client = TestClient(app)
 
@@ -21,7 +21,7 @@ async def _fail(*_):
 
 def _patch_checks(monkeypatch, failing: str | None = None) -> None:
     for name in _CHECKS:
-        monkeypatch.setattr(health_route, f"_check_{name}", _fail if name == failing else _ok)
+        monkeypatch.setattr(health_service, f"_check_{name}", _fail if name == failing else _ok)
 
 
 def test_all_ok_returns_200(monkeypatch) -> None:
@@ -30,10 +30,7 @@ def test_all_ok_returns_200(monkeypatch) -> None:
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "ok",
-        "checks": dict.fromkeys(_CHECKS, "ok"),
-    }
+    assert response.json() == {"status": "ok"}
 
 
 @pytest.mark.parametrize("failing", _CHECKS)
@@ -43,7 +40,5 @@ def test_single_failure_returns_503(monkeypatch, failing: str) -> None:
     response = client.get("/api/health")
 
     assert response.status_code == 503
-    assert response.json() == {
-        "status": "error",
-        "checks": dict.fromkeys(_CHECKS, "ok") | {failing: "error"},
-    }
+    # Która usługa nie działa, widzi tylko admin (``/api/admin/health``).
+    assert response.json() == {"status": "error"}

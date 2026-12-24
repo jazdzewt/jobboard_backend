@@ -421,3 +421,60 @@ async def test_rejected_api_key_is_not_passed_as_response_error() -> None:
         await client.get_constants()
 
     assert not isinstance(error.value, AIServiceResponseError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 503])
+async def test_health_returns_checks_also_when_some_fail(status) -> None:
+    checks = {"database": "ok", "llm": "ok" if status == 200 else "error"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/health/"
+        return httpx.Response(status, json={"status": "?", "checks": checks})
+
+    assert await _client(handler).get_health() == checks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["Bad Gateway", "[]", "{}"])
+async def test_health_without_checks_is_an_error(body) -> None:
+    client = _client(lambda request: httpx.Response(502, text=body))
+
+    with pytest.raises(AIServiceError):
+        await client.get_health()
+
+
+def _dropping_client(failures: int) -> tuple[AIModuleClient, list[str]]:
+    """Klient, któremu moduł AI zrywa pierwsze ``failures`` połączeń, i lista żądań."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.method)
+        if len(seen) <= failures:
+            raise httpx.ReadError("")
+        return httpx.Response(200, json={"total": 0})
+
+    return _client(handler), seen
+
+
+@pytest.mark.asyncio
+async def test_get_is_repeated_once_after_dropped_connection() -> None:
+    client, seen = _dropping_client(failures=1)
+    assert await client.get_constants() == {"total": 0}
+    assert seen == ["GET", "GET"]
+
+    client, seen = _dropping_client(failures=2)
+    with pytest.raises(AIServiceError):
+        await client.get_constants()
+    assert seen == ["GET", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_write_is_not_repeated_after_dropped_connection() -> None:
+    """Zapis mógł się wykonać, zanim połączenie padło."""
+    client, seen = _dropping_client(failures=1)
+
+    with pytest.raises(AIServiceError):
+        await client.save_cv(uuid4(), uuid4(), [], [], "0")
+
+    assert seen == ["POST"]

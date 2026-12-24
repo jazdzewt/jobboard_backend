@@ -92,6 +92,23 @@ class ApplicationQuestionType(StrEnum):
     MULTI_CHOICE = "multi_choice"
 
 
+class CompanyApprovalStatus(StrEnum):
+    """Decyzja admina w sprawie firmy; tylko zatwierdzona może publikować oferty."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class AdminActionKind(StrEnum):
+    """Rodzaj działania admina zapisywanego w historii (``AdminActionEntity``)."""
+
+    BLOCK_USER = "block_user"
+    UNBLOCK_USER = "unblock_user"
+    APPROVE_COMPANY = "approve_company"
+    REJECT_COMPANY = "reject_company"
+
+
 class OutboxKind(StrEnum):
     """Co trzeba zsynchronizować (zob. ``app.workers.outbox_worker``)."""
 
@@ -103,6 +120,7 @@ class OutboxKind(StrEnum):
     PASSWORD_RESET_EMAIL = "password_reset_email"
     EMAIL_VERIFICATION = "email_verification"
     ACCOUNT_EXISTS_EMAIL = "account_exists_email"
+    COMPANY_DECISION_EMAIL = "company_decision_email"
     APPLICATION_MATCH = "application_match"
 
 
@@ -284,6 +302,19 @@ class CompanyEntity(Base):
     logo: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     logo_content_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     nip: Mapped[str | None] = mapped_column(String(10), nullable=True)
+
+    approval_status: Mapped[CompanyApprovalStatus] = mapped_column(
+        _enum_column(CompanyApprovalStatus, "company_approval_status"),
+        nullable=False,
+        default=CompanyApprovalStatus.PENDING,
+        server_default=CompanyApprovalStatus.PENDING.value,
+    )
+    # Ostatnia decyzja; kto ją podjął, jest w ``admin_actions``.
+    approval_decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Widoczny dla pracodawcy, tylko przy statusie ``rejected``.
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     owner: Mapped["UserEntity"] = relationship("UserEntity", back_populates="company")
     offer_list: Mapped[list["JobOfferEntity"]] = relationship(
@@ -472,3 +503,31 @@ class OutboxEntity(Base):
 
     def __repr__(self):
         return f"<OutboxEntity(id={self.id}, kind='{self.kind}', entity_id={self.entity_id})>"
+
+
+class AdminActionEntity(Base):
+    """Wpis historii działań adminów: kto, wobec kogo, co i dlaczego zrobił.
+
+    Powstaje w tej samej transakcji co zmiana. Bez kluczy obcych, żeby historia przetrwała
+    usunięcie konta; zostaje wtedy samo ``id``, bez adresu e-mail.
+    """
+
+    __tablename__ = "admin_actions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    action: Mapped[AdminActionKind] = mapped_column(
+        _enum_column(AdminActionKind, "admin_action_kind"), nullable=False
+    )
+    admin_id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # Konto, którego dotyczy działanie; przy decyzji o firmie konto jej właściciela.
+    user_id: Mapped[PyUUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Dane firmy z chwili decyzji, bo później mogą się zmienić.
+    company_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    company_nip: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    def __repr__(self):
+        return f"<AdminActionEntity(id={self.id}, action='{self.action}', user_id={self.user_id})>"

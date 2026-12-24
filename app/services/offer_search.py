@@ -37,10 +37,11 @@ from app.models.schemas import (
 )
 from app.resources.constants import OFFER_MATCHES_MAX_EXCLUSIONS
 from app.services.ai_errors import ai_errors
+from app.services.companies import public_company_ids
 
 
 def offer_visible(now: datetime):
-    """Warunek SQL: kandydaci widzą ofertę (aktywna i w okresie publikacji).
+    """Warunek SQL: kandydaci widzą ofertę (aktywna, w okresie publikacji, z publicznej firmy).
 
     Moduł AI filtruje tak samo, ale status w backendzie jest rozstrzygający
     (np. oferta zamknięta tylko lokalnie, gdy moduł AI jej nie miał).
@@ -49,6 +50,7 @@ def offer_visible(now: datetime):
         JobOfferEntity.status == JobOfferStatus.ACTIVE,
         JobOfferEntity.active_from <= now,
         JobOfferEntity.expires_at > now,
+        JobOfferEntity.company_id.in_(public_company_ids()),
     )
 
 

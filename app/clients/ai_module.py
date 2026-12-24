@@ -16,6 +16,7 @@ from uuid import UUID
 import httpx
 
 from app.config import settings
+from app.resources.constants import AI_HEALTH_TIMEOUT_SECONDS
 
 
 class AIServiceError(Exception):
@@ -48,7 +49,14 @@ class AIModuleClient:
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         try:
-            response = await self._client.request(method, url, **kwargs)
+            try:
+                response = await self._client.request(method, url, **kwargs)
+            except httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError:
+                # Moduł AI zamknął połączenie, np. przy restarcie. Odczyt można bezpiecznie
+                # powtórzyć; zapis mógł się już wykonać.
+                if method != "GET":
+                    raise
+                response = await self._client.request(method, url, **kwargs)
         except httpx.HTTPError as e:
             raise AIServiceError(f"AI service connection error: {e}") from e
 
@@ -75,6 +83,23 @@ class AIModuleClient:
             AIServiceResponseError: Gdy odpowiedział błędem.
         """
         return await self._request("GET", "/constants")
+
+    async def get_health(self) -> dict[str, str]:
+        """Zwraca wyniki sprawdzeń usług modułu AI (``GET /health/``).
+
+        503 z wynikami to normalna odpowiedź: moduł działa, ale któraś z jego usług nie.
+
+        Raises:
+            AIServiceError: Gdy moduł AI nie odpowiada albo odpowiedział bez wyników.
+        """
+        try:
+            response = await self._client.get("/health/", timeout=AI_HEALTH_TIMEOUT_SECONDS)
+            checks = response.json()["checks"]
+        except httpx.HTTPError as e:
+            raise AIServiceError(f"AI service connection error: {e}") from e
+        except (ValueError, KeyError, TypeError) as e:
+            raise AIServiceError("AI service returned an unexpected health response") from e
+        return checks
 
     async def process_cv(
         self, user_uuid: UUID, file_uuid: UUID, filename: str, data: bytes
@@ -415,6 +440,19 @@ class AIModuleClient:
             json={"user_uuid": str(user_uuid), "file_uuid": str(file_uuid)},
         )
 
+    async def set_offer_active(self, company_uuid: UUID, offer_uuid: UUID) -> None:
+        """Aktywuje ofertę w module AI (``PUT /offers/set_active/{offer_uuid}``).
+
+        Moduł AI zleca policzenie brakujących dopasowań.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma takiej oferty (404).
+        """
+        await self._request(
+            "PUT", f"/offers/set_active/{offer_uuid}", data={"company_uuid": str(company_uuid)}
+        )
+
     async def set_offer_inactive(self, company_uuid: UUID, offer_uuid: UUID) -> None:
         """Dezaktywuje ofertę w module AI (``PUT /offers/set_inactive/{offer_uuid}``).
 
@@ -488,7 +526,10 @@ async def connect_ai_module_client() -> AsyncGenerator[AIModuleClient]:
     # Długi timeout odczytu: ``/cvs/process`` i ``/offers/process`` czekają na ekstrakcję atrybutów przez LLM.
     timeout = httpx.Timeout(settings.ai_timeout, connect=settings.ai_connect_timeout)
     headers = {"X-Internal-Api-Key": settings.ai_api_key.get_secret_value()}
+    # Uvicorn w module AI zamyka bezczynne połączenie po 5 s, tyle samo co domyślnie httpx.
+    # Backend musi je porzucić wcześniej, inaczej czasem trafia żądaniem w zamykane połączenie.
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2)
     async with httpx.AsyncClient(
-        base_url=settings.ai_base_url, timeout=timeout, headers=headers
+        base_url=settings.ai_base_url, timeout=timeout, headers=headers, limits=limits
     ) as client:
         yield AIModuleClient(client)

@@ -16,7 +16,8 @@ Opis wszystkich endpointów: co przyjmują, co zwracają i jakie błędy zgłasz
 8. [Aplikacje (`/api/applications`, `/api/employer/applications`)](#8-aplikacje-apiapplications-apiemployerapplications)
 9. [Stałe (`/api/constants`)](#9-stałe-apiconstants)
 10. [Health (`/api/health`)](#10-health-apihealth)
-11. [Typy wspólne](#11-typy-wspólne)
+11. [Panel admina (`/api/admin`)](#11-panel-admina-apiadmin)
+12. [Typy wspólne](#12-typy-wspólne)
 
 ---
 
@@ -36,8 +37,9 @@ Token jest ważny 60 minut. Nie ma refresh tokenów, po wygaśnięciu trzeba zal
 |---|---|
 | publiczny | bez tokenu |
 | zalogowany | ważny token, dowolna rola |
-| kandydat / pracodawca | ważny token i rola `candidate` / `employer` |
+| kandydat / pracodawca / admin | ważny token i rola `candidate` / `employer` / `admin` |
 | … + potwierdzony e-mail | dodatkowo adres potwierdzony linkiem z maila |
+| … + zatwierdzona firma | dodatkowo firma zatwierdzona przez admina |
 
 Właściciel danych jest zawsze brany z tokenu. Cudze CV lub oferta są traktowane jak nieistniejące (`404`).
 
@@ -55,6 +57,7 @@ W tabelach przy endpointach nie są powtarzane błędy, które wynikają z sameg
 | 403 | `Account is blocked!` | konto jest zablokowane |
 | 403 | `Insufficient permissions!` | inna rola |
 | 403 | `Email address is not verified!` | endpoint wymaga potwierdzonego e-maila |
+| 403 | `Company is not approved!` | endpoint wymaga firmy zatwierdzonej przez admina |
 | 413 | `Request body is too large!` | całe żądanie większe niż 6 MB; sprawdzane przed tokenem |
 | 422 | lista albo napis | niepoprawne dane (zob. niżej) |
 | 429 | `Too many requests, try again later!` | przekroczony limit żądań albo ban adresu IP; nagłówek `Retry-After` podaje liczbę sekund |
@@ -346,7 +349,7 @@ Od razu usuwa konto, profil, aplikacje i metadane CV. CV w module AI i pliki w m
 
 ## 4. Konto pracodawcy i firma (`/api/employer/accounts`)
 
-Konto pracodawcy ma dokładnie jedną firmę, tworzoną przy rejestracji.
+Konto pracodawcy ma dokładnie jedną firmę, tworzoną przy rejestracji. Firma czeka na zatwierdzenie przez admina (`approval_status`); do tego czasu pracodawca może się logować i uzupełniać profil, ale nie może dodawać ofert. O decyzji dostaje mail.
 
 ### `POST /api/employer/accounts/register`: rejestracja pracodawcy
 
@@ -411,9 +414,13 @@ Usuwa konto, firmę, jej oferty **i aplikacje kandydatów na te oferty**. Z modu
   "contact_email": "rekrutacja@firma.example",
   "description": null,
   "nip": "1234563218",
-  "has_logo": true
+  "has_logo": true,
+  "approval_status": "rejected",
+  "rejection_reason": "NIP należy do innej firmy"
 }
 ```
+
+`approval_status`: `pending` (czeka na decyzję), `approved` albo `rejected`. `rejection_reason` jest wypełnione tylko przy `rejected`.
 
 | Kod | Kiedy |
 |---|---|
@@ -431,14 +438,16 @@ Usuwa konto, firmę, jej oferty **i aplikacje kandydatów na te oferty**. Z modu
 | `name` | string | nie | 1–255 znaków, sprawdzana z blacklistą |
 | `contact_email` | e-mail | nie | |
 | `description` | string | czyści | 1–5000 znaków, sprawdzany z blacklistą |
+| `nip` | string | czyści | jak przy rejestracji |
 
-NIP-u nie da się zmienić: pole `nip` w body jest ignorowane.
+Po zatwierdzeniu firmy nie da się zmienić `name` ani `nip` (przysłanie tej samej wartości nie jest błędem). Zmiana profilu odrzuconej firmy zgłasza ją do ponownej oceny: `approval_status` wraca do `pending`.
 
 **Odpowiedź `200`:** `CompanyResponse` (stan po zmianie)
 
 | Kod | Kiedy |
 |---|---|
 | 404 | pracodawca nie ma firmy |
+| 409 | zmiana nazwy albo NIP-u zatwierdzonej firmy (`Company name and NIP cannot be changed after approval!`) |
 | 422 | niepoprawne dane, słowo z blacklisty |
 
 ---
@@ -674,7 +683,7 @@ Dodanie oferty to te same dwa kroki co przy CV: `/process` → `/save`. Wszystki
 **Dostęp:** pracodawca.
 **Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000), opcjonalnie `status` (`draft` / `active` / `closed`).
 
-Od najnowszych, także oferty zaplanowane, wygasłe i zamknięte. Wygasła oferta ma nadal status `active`, a `is_visible` mówi, czy kandydaci widzą ją teraz. Pozycje nie mają opisu, formularza ani atrybutów, te zwraca [`GET /api/employer/offers/attributes/{offer_id}`](#get-apiemployeroffersattributesoffer_id-własna-oferta-z-atrybutami).
+Od najnowszych, także oferty zaplanowane, wygasłe i zamknięte. Wygasła oferta ma nadal status `active`, a `is_visible` mówi, czy kandydaci widzą ją teraz (firma musi być zatwierdzona). Pozycje nie mają opisu, formularza ani atrybutów, te zwraca [`GET /api/employer/offers/attributes/{offer_id}`](#get-apiemployeroffersattributesoffer_id-własna-oferta-z-atrybutami).
 
 **Odpowiedź `200`:** `EmployerOfferListResponse`
 
@@ -717,7 +726,7 @@ Od najnowszych, także oferty zaplanowane, wygasłe i zamknięte. Wygasła ofert
 
 ### `POST /api/employer/offers/process`: dane oferty i propozycja atrybutów
 
-**Dostęp:** pracodawca + potwierdzony e-mail.
+**Dostęp:** pracodawca + potwierdzony e-mail + zatwierdzona firma.
 **Body:** `application/json`, `JobOfferCreateRequest`
 
 ```json
@@ -775,7 +784,7 @@ Tytuł i opis są sprawdzane z blacklistą, a potem moderowane przez moduł AI. 
 
 ### `POST /api/employer/offers/save`: zapis oferty ze szkicu
 
-**Dostęp:** pracodawca + potwierdzony e-mail.
+**Dostęp:** pracodawca + potwierdzony e-mail + zatwierdzona firma.
 **Body:** `application/json`, `OfferSaveRequest`
 
 | Pole | Typ | Wymagane | Opis |
@@ -1384,34 +1393,247 @@ Ta sama nazwa może wystąpić kilka razy, w różnych województwach. W profilu
 
 ## 10. Health (`/api/health`)
 
-### `GET /api/health`: stan aplikacji i usług
+### `GET /api/health`: czy aplikacja działa
 
 **Dostęp:** publiczny, bez limitu żądań (ale zbanowane IP dostaje `429`).
 
-Równolegle sprawdza bazę, ClamAV, Redisa i magazyn plików, każde z limitem 5 s. **Nie sprawdza modułu AI ani poczty.**
+Dla monitoringu. Równolegle sprawdza bazę, ClamAV, Redisa i magazyn plików, każde z limitem 5 s, ale zwraca sam ogólny wynik. Która usługa nie działa, a także stan modułu AI, widzi tylko admin: [`GET /api/admin/health`](#get-apiadminhealth-stan-obu-modułów). Poczty nie sprawdza.
+
+| Kod | Body | Kiedy |
+|---|---|---|
+| 200 | `{ "status": "ok" }` | wszystkie sprawdzenia przeszły |
+| 503 | `{ "status": "error" }` | co najmniej jedno nie przeszło |
+
+---
+
+## 11. Panel admina (`/api/admin`)
+
+**Dostęp do wszystkich endpointów:** admin. Każda inna rola dostaje `403`. Przez API nie da się założyć konta admina.
+
+Decyzje (blokada, odblokowanie, zatwierdzenie, odrzucenie) trafiają do historii działań. `reason` ma 1–1000 znaków.
+
+### `GET /api/admin/users`: wszystkie konta
+
+**Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000), opcjonalnie:
+
+| Parametr | Opis |
+|---|---|
+| `role` | `candidate`, `employer`, `admin` |
+| `is_blocked` | `true` / `false` |
+| `search` | fragment e-maila, imienia i nazwiska, nazwy firmy albo NIP-u, 1–100 znaków, bez rozróżniania wielkości liter |
+
+**Odpowiedź `200`**, od najnowszych kont:
+
+```json
+{
+  "total": 1,
+  "items": [
+    {
+      "id": "…",
+      "email": "hr@firma.example",
+      "role": "employer",
+      "email_verified_at": "2026-12-15T15:10:00Z",
+      "created_at": "2026-12-15T15:00:00Z",
+      "is_blocked": false,
+      "first_name": null,
+      "last_name": null,
+      "company": { "id": "…", "name": "Firma Sp. z o.o.", "nip": "1234563218", "approval_status": "pending" }
+    }
+  ]
+}
+```
+
+`first_name` i `last_name` ma tylko kandydat, a `company` tylko pracodawca.
+
+---
+
+### `GET /api/admin/users/{user_id}`: szczegóły konta
+
+**Odpowiedź `200`:** pola jak na liście oraz `cv_count`, `application_count` i `offer_count`. Telefonu, treści CV i aplikacji admin nie widzi.
 
 | Kod | Kiedy |
 |---|---|
-| 200 | wszystkie sprawdzenia `"ok"` |
-| 503 | co najmniej jedno nie przeszło; body ma ten sam kształt |
+| 404 | nie ma takiego konta (`User not found!`) |
+
+---
+
+### `PUT /api/admin/users/block/{user_id}`: blokada konta
+
+**Body:** `{ "reason": "Fałszywe ogłoszenia" }` (wymagane)
+
+Działa od następnego żądania użytkownika. Oferty zablokowanego pracodawcy i CV zablokowanego kandydata znikają z wyszukiwania i dopasowań. Aplikacje zostają.
+
+**Odpowiedź `200`:** szczegóły konta po zmianie
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiego konta |
+| 409 | konto jest już zablokowane (`User is already blocked!`) albo to konto admina (`Admin accounts cannot be blocked!`) |
+
+---
+
+### `PUT /api/admin/users/unblock/{user_id}`: odblokowanie konta
+
+**Body:** opcjonalne, `{ "reason": "Pomyłka" }`
+
+Trwające oferty albo aktywne CV wracają do serwisu.
+
+**Odpowiedź `200`:** szczegóły konta po zmianie
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiego konta |
+| 409 | konto nie jest zablokowane (`User is not blocked!`) |
+
+---
+
+### `GET /api/admin/companies`: firmy do oceny
+
+**Parametry query:** `limit`, `offset` jak wyżej, opcjonalnie `status` (`pending` / `approved` / `rejected`).
+
+Od najdawniej zarejestrowanych, więc `status=pending` daje kolejkę do oceny.
+
+**Odpowiedź `200`:** `{ "total": …, "items": [ … ] }`, pozycja:
+
+```json
+{
+  "id": "…",
+  "name": "Firma Sp. z o.o.",
+  "nip": "1234563218",
+  "contact_email": "rekrutacja@firma.example",
+  "description": null,
+  "approval_status": "pending",
+  "approval_decided_at": null,
+  "rejection_reason": null,
+  "owner_id": "…",
+  "owner_email": "hr@firma.example",
+  "owner_email_verified_at": null,
+  "owner_is_blocked": false,
+  "registered_at": "2026-12-15T15:00:00Z"
+}
+```
+
+---
+
+### `PUT /api/admin/companies/approve/{company_id}`: zatwierdzenie firmy
+
+**Body:** opcjonalne, `{ "reason": "NIP zgodny z REGON" }` (tylko do historii, pracodawca tego nie widzi)
+
+Pracodawca może dodawać oferty i dostaje mail. Można też zatwierdzić firmę odrzuconą wcześniej; jej trwające oferty wtedy wracają.
+
+**Odpowiedź `200`:** firma po zmianie, jak na liście
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiej firmy |
+| 409 | już zatwierdzona (`Company is already approved!`) albo właściciel nie potwierdził e-maila (`Owner has not verified the email address yet!`) |
+
+---
+
+### `PUT /api/admin/companies/reject/{company_id}`: odrzucenie firmy
+
+**Body:** `{ "reason": "NIP należy do innej firmy" }` (wymagane; **pracodawca widzi ten tekst** w profilu firmy i w mailu)
+
+Działa też na firmę zatwierdzoną: cofa zatwierdzenie i ukrywa jej oferty. Pracodawca może dalej się logować i czytać otrzymane aplikacje. Żeby odebrać mu dostęp, trzeba zablokować konto.
+
+**Odpowiedź `200`:** firma po zmianie
+
+| Kod | Kiedy |
+|---|---|
+| 404 | nie ma takiej firmy |
+| 409 | już odrzucona (`Company is already rejected!`) |
+
+---
+
+### `GET /api/admin/actions`: historia działań adminów
+
+**Parametry query:** `limit`, `offset` jak wyżej, opcjonalnie `action` (`block_user`, `unblock_user`, `approve_company`, `reject_company`), `admin_id`, `user_id` (konto, którego dotyczy działanie; przy firmie jej właściciel).
+
+**Odpowiedź `200`**, od najnowszych:
+
+```json
+{
+  "total": 1,
+  "items": [
+    {
+      "id": 7,
+      "action": "reject_company",
+      "created_at": "2026-12-24T10:00:00Z",
+      "admin_id": "…",
+      "admin_email": "admin@example.com",
+      "user_id": "…",
+      "user_email": "hr@firma.example",
+      "reason": "NIP należy do innej firmy",
+      "company_name": "Firma Sp. z o.o.",
+      "company_nip": "1234563218"
+    }
+  ]
+}
+```
+
+Dane firmy są z chwili decyzji. Po usunięciu konta wpis zostaje, ale adres e-mail jest `null`.
+
+---
+
+### `GET /api/admin/health`: stan obu modułów
+
+**Odpowiedź `200`** (zawsze, wynik jest w body):
 
 ```json
 {
   "status": "error",
-  "checks": {
-    "database": "ok",
-    "clamav": "timeout",
-    "redis": "ok",
-    "storage": "ok"
+  "backend": {
+    "status": "ok",
+    "checks": { "database": "ok", "clamav": "ok", "redis": "ok", "storage": "ok" }
+  },
+  "ai_module": {
+    "status": "error",
+    "checks": { "database": "ok", "redis": "ok", "llm": "timeout", "embedding": "ok", "guard": "ok" }
   }
 }
 ```
 
-Wartości `checks.*`: `"ok"`, `"timeout"` albo `"error"`. Opis błędu jest tylko w logach.
+`checks.*`: `"ok"`, `"timeout"` albo `"error"`; opis błędu jest w logach. `ai_module.status` równe `"unavailable"` z pustym `checks` oznacza, że moduł AI w ogóle nie odpowiada. Gdy nie działa baza backendu, ten endpoint też nie zadziała, bo nie da się sprawdzić roli.
 
 ---
 
-## 11. Typy wspólne
+### `GET /api/admin/outbox`: zaległe zadania w tle
+
+**Parametry query:** `limit`, `offset` jak wyżej.
+
+Zadania po co najmniej jednej nieudanej próbie oraz takie, które czekają ponad 5 minut bez żadnej (nie działa pętla w tle).
+
+**Odpowiedź `200`**, od najstarszych:
+
+```json
+{
+  "total": 3,
+  "mails": 2,
+  "sync": 1,
+  "items": [
+    {
+      "id": 120,
+      "kind": "email_verification",
+      "entity_id": "…",
+      "owner_id": "…",
+      "created_at": "2026-12-24T09:00:00Z",
+      "available_at": "2026-12-24T09:12:00Z",
+      "attempts": 6,
+      "last_error": "MailError('…')"
+    }
+  ]
+}
+```
+
+| Pole | Znaczenie |
+|---|---|
+| `mails` | niewysłane maile; więcej niż 0 zwykle oznacza problem z pocztą |
+| `sync` | zmiany, które nie dotarły do modułu AI albo magazynu plików |
+| `available_at` | kiedy będzie następna próba (zadania ponawiają się same) |
+
+---
+
+## 12. Typy wspólne
 
 ### `UserResponse`
 

@@ -33,7 +33,7 @@ from app.models.schemas import (
 )
 from app.security.rate_limit import ai_module_rate_limit
 from app.services import employer_offers as offer_service
-from app.services.companies import get_own_company
+from app.services.companies import get_approved_company, get_own_company
 from app.validators.base import InputValidator
 
 router = APIRouter()
@@ -89,7 +89,8 @@ async def process_offer(
     z otrzymanym ``offer_uuid`` w ciągu godziny. Do tego czasu oferta nie jest zapisana.
 
     Raises:
-        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail),
+        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail
+            albo firma niezatwierdzona przez admina),
             404, gdy pracodawca nie ma firmy,
             422 przy niepoprawnych danych (np. ``salary_min > salary_max``, brak miasta
             w ofercie niezdalnej, ``expires_at`` w przeszłości), słowie z blacklisty
@@ -100,7 +101,7 @@ async def process_offer(
     validate_text(body.description, blacklist_validator)
     _validate_form(body.application_form, blacklist_validator)
 
-    company = await get_own_company(db, user)
+    company = await get_approved_company(db, user)
 
     return await offer_service.process_offer(company, body, ai_module_client, redis)
 
@@ -124,13 +125,14 @@ async def save_offer(
     kandydatów pojawiają się chwilę później.
 
     Raises:
-        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail),
+        HTTPException: 401/403 jak w ``require_role`` (także niepotwierdzony e-mail
+            albo firma niezatwierdzona przez admina),
             404, gdy brak firmy albo szkicu
             (lub wygasł), 409, gdy ta oferta jest już zapisana, 422 przy niepoprawnych
             atrybutach albo gdy ``expires_at`` ze szkicu już minęło, 429 po przekroczeniu
             limitu żądań do modułu AI, 502/503, gdy moduł AI albo Redis nie działa.
     """
-    company = await get_own_company(db, user)
+    company = await get_approved_company(db, user)
 
     return await offer_service.save_offer(db, company, body, ai_module_client, redis)
 

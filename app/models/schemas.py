@@ -22,15 +22,20 @@ from pydantic import (
 )
 
 from app.models.domain import (
+    AdminActionKind,
     ApplicationQuestionType,
     ApplicationStatus,
+    CompanyApprovalStatus,
     ContractType,
     JobOfferStatus,
+    OutboxKind,
     SalaryPeriod,
     UserRole,
     WorkMode,
 )
 from app.resources.constants import (
+    ADMIN_REASON_MAX_LENGTH,
+    ADMIN_SEARCH_MAX_LENGTH,
     APPLICATION_LIST_DEFAULT_LIMIT,
     APPLICATION_LIST_MAX_LIMIT,
     APPLICATION_LIST_MAX_OFFSET,
@@ -210,19 +215,23 @@ class CompanyResponse(BaseModel):
     description: str | None
     nip: str | None
     has_logo: bool
+    # Oferty można dodawać dopiero po zatwierdzeniu (``approved``) przez admina.
+    approval_status: CompanyApprovalStatus
+    rejection_reason: str | None
 
 
 class CompanyUpdateRequest(BaseModel):
     """Częściowa zmiana profilu firmy.
 
-    Pominięte pola zostają bez zmian. ``null`` czyści ``description``;
+    Pominięte pola zostają bez zmian. ``null`` czyści ``description`` i ``nip``;
     ``name`` i ``contact_email`` są wymagane, więc nie da się ich wyczyścić.
-    NIP-u nie zmienia się tym endpointem.
+    ``name`` i ``nip`` można zmienić tylko przed zatwierdzeniem firmy przez admina.
     """
 
     name: CompanyName | None = None
     contact_email: EmailStr | None = None
     description: CompanyDescription | None = None
+    nip: Nip | None = None
 
     @model_validator(mode="after")
     def _required_fields_not_null(self) -> "CompanyUpdateRequest":
@@ -962,3 +971,190 @@ class ApplicationStatusUpdateRequest(BaseModel):
     status: Literal[
         ApplicationStatus.IN_REVIEW, ApplicationStatus.REJECTED, ApplicationStatus.ACCEPTED
     ]
+
+
+# --- panel admina ---
+
+# Bez znaku NUL, którego Postgres nie przyjmuje w tekście.
+AdminReason = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=ADMIN_REASON_MAX_LENGTH,
+        pattern=r"^[^\x00]*$",
+    ),
+]
+AdminSearch = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=ADMIN_SEARCH_MAX_LENGTH,
+        pattern=r"^[^\x00]*$",
+    ),
+]
+
+
+class AdminDecisionRequest(BaseModel):
+    """Decyzja admina, która wymaga uzasadnienia (blokada, odrzucenie firmy)."""
+
+    reason: AdminReason
+
+
+class AdminNoteRequest(BaseModel):
+    """Decyzja admina z opcjonalnym uzasadnieniem (odblokowanie, zatwierdzenie firmy)."""
+
+    reason: AdminReason | None = None
+
+
+class AdminUserListParams(PageParams):
+    """Filtry i stronicowanie listy kont."""
+
+    role: UserRole | None = None
+    is_blocked: bool | None = None
+    # Fragment e-maila, imienia, nazwiska, nazwy firmy albo NIP-u.
+    search: AdminSearch | None = None
+
+
+class AdminUserCompany(BaseModel):
+    """Firma pracodawcy na liście kont."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    nip: str | None
+    approval_status: CompanyApprovalStatus
+
+
+class AdminUserItem(UserResponse):
+    """Konto na liście admina."""
+
+    is_blocked: bool
+    # Tylko kandydat.
+    first_name: str | None
+    last_name: str | None
+    # Tylko pracodawca.
+    company: AdminUserCompany | None
+
+
+class AdminUserListResponse(BaseModel):
+    """Strona listy kont."""
+
+    total: int
+    items: list[AdminUserItem]
+
+
+class AdminUserResponse(AdminUserItem):
+    """Szczegóły konta: dane z listy i liczby powiązanych rekordów, bez ich treści."""
+
+    cv_count: int
+    application_count: int
+    offer_count: int
+
+
+class AdminCompanyListParams(PageParams):
+    """Filtr i stronicowanie listy firm."""
+
+    status: CompanyApprovalStatus | None = None
+
+
+class AdminCompanyItem(BaseModel):
+    """Firma do oceny przez admina."""
+
+    id: UUID
+    name: str
+    nip: str | None
+    contact_email: str
+    description: str | None
+    approval_status: CompanyApprovalStatus
+    approval_decided_at: datetime | None
+    rejection_reason: str | None
+    owner_id: UUID
+    owner_email: str
+    # ``None``: firmy nie można jeszcze zatwierdzić.
+    owner_email_verified_at: datetime | None
+    owner_is_blocked: bool
+    registered_at: datetime
+
+
+class AdminCompanyListResponse(BaseModel):
+    """Strona listy firm."""
+
+    total: int
+    items: list[AdminCompanyItem]
+
+
+class AdminActionListParams(PageParams):
+    """Filtry i stronicowanie historii działań."""
+
+    action: AdminActionKind | None = None
+    admin_id: UUID | None = None
+    user_id: UUID | None = None
+
+
+class AdminActionItem(BaseModel):
+    """Wpis historii: kto, wobec kogo, co i dlaczego zrobił."""
+
+    id: int
+    action: AdminActionKind
+    created_at: datetime
+    admin_id: UUID
+    # Adresy są ``None``, gdy konto zostało usunięte.
+    admin_email: str | None
+    user_id: UUID
+    user_email: str | None
+    reason: str | None
+    # Dane firmy z chwili decyzji; ``None`` przy działaniach na kontach.
+    company_name: str | None
+    company_nip: str | None
+
+
+class AdminActionListResponse(BaseModel):
+    """Strona historii działań adminów."""
+
+    total: int
+    items: list[AdminActionItem]
+
+
+class ServiceHealth(BaseModel):
+    """Stan jednego modułu."""
+
+    status: Literal["ok", "error", "unavailable"]
+    # Wynik każdego sprawdzenia: ``ok``, ``timeout`` albo ``error``.
+    checks: dict[str, str]
+
+
+class AdminHealthResponse(BaseModel):
+    """Stan obu modułów razem."""
+
+    status: Literal["ok", "error"]
+    backend: ServiceHealth
+    # ``unavailable`` bez wyników, gdy moduł AI w ogóle nie odpowiada.
+    ai_module: ServiceHealth
+
+
+class OutboxItem(BaseModel):
+    """Zaległe zadanie w tle."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: OutboxKind
+    entity_id: UUID
+    owner_id: UUID
+    created_at: datetime
+    # Kiedy będzie następna próba.
+    available_at: datetime
+    attempts: int
+    last_error: str | None
+
+
+class OutboxListResponse(BaseModel):
+    """Zaległe zadania: liczby według rodzaju i strona listy, od najstarszych."""
+
+    total: int
+    mails: int
+    sync: int
+    items: list[OutboxItem]

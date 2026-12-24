@@ -1,4 +1,4 @@
-"""Treść maili z linkami (argumenty ``MailClient.send``). Wysyła je outbox.
+"""Treść maili (argumenty ``MailClient.send``). Wysyła je outbox.
 
 Token jest w linku po ``#``, więc przeglądarka nie wysyła go do serwera frontendu i nie
 trafia do logów. Strona frontendu przekazuje go w ``POST`` do API; samo otwarcie linku
@@ -8,7 +8,7 @@ nic nie zmienia, bo skanery poczty otwierają linki same.
 from html import escape
 
 from app.config import settings
-from app.models.domain import UserEntity
+from app.models.domain import CompanyApprovalStatus, CompanyEntity, UserEntity
 from app.resources.constants import EMAIL_VERIFICATION_TOKEN_HOURS, PASSWORD_RESET_TOKEN_MINUTES
 from app.security.tokens import create_email_verification_token, create_password_reset_token
 
@@ -61,20 +61,48 @@ def email_verification_mail(user: UserEntity) -> dict[str, str]:
     )
 
 
-def account_exists_mail(user: UserEntity) -> dict[str, str]:
-    """Mail do właściciela konta, gdy ktoś próbuje zarejestrować jego adres jeszcze raz."""
+def _info_mail(user: UserEntity, *, subject: str, intro: str, notes: str) -> dict[str, str]:
+    """Mail bez tokenu, z samym adresem serwisu."""
     link = settings.frontend_url.rstrip("/")
-    intro = "Ktoś próbował założyć konto w JobBoard na ten adres, ale masz już u nas konto."
-    notes = (
-        "Jeśli to Ty, zaloguj się dotychczasowym hasłem albo ustaw nowe przez "
-        "„Nie pamiętam hasła”. Jeśli to nie Ty, zignoruj tę wiadomość. Nic się nie zmieniło."
-    )
     return {
         "to": user.email,
-        "subject": "Masz już konto w JobBoard",
+        "subject": subject,
         "text": f"{intro}\n\n{notes}\n\nJobBoard: {link}\n",
         "html": (
             f"<p>{escape(intro)}</p><p>{escape(notes)}</p>"
             f'<p><a href="{escape(link)}">Przejdź do JobBoard</a></p>'
         ),
     }
+
+
+def account_exists_mail(user: UserEntity) -> dict[str, str]:
+    """Mail do właściciela konta, gdy ktoś próbuje zarejestrować jego adres jeszcze raz."""
+    return _info_mail(
+        user,
+        subject="Masz już konto w JobBoard",
+        intro="Ktoś próbował założyć konto w JobBoard na ten adres, ale masz już u nas konto.",
+        notes=(
+            "Jeśli to Ty, zaloguj się dotychczasowym hasłem albo ustaw nowe przez "
+            "„Nie pamiętam hasła”. Jeśli to nie Ty, zignoruj tę wiadomość. Nic się nie zmieniło."
+        ),
+    )
+
+
+def company_decision_mail(user: UserEntity, company: CompanyEntity) -> dict[str, str]:
+    """Mail do pracodawcy o zatwierdzeniu albo odrzuceniu jego firmy."""
+    if company.approval_status == CompanyApprovalStatus.APPROVED:
+        return _info_mail(
+            user,
+            subject="Twoja firma w JobBoard jest zatwierdzona",
+            intro=f"Firma {company.name} została zatwierdzona.",
+            notes="Możesz już dodawać oferty pracy.",
+        )
+    return _info_mail(
+        user,
+        subject="Twoja firma w JobBoard nie została zatwierdzona",
+        intro=f"Firma {company.name} nie została zatwierdzona. Powód: {company.rejection_reason}",
+        notes=(
+            "Jej oferty nie są widoczne dla kandydatów. Popraw dane w profilu firmy, "
+            "a zgłoszenie wróci do ponownej oceny."
+        ),
+    )

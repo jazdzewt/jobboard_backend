@@ -114,4 +114,6 @@ def test_password_cannot_be_passed_as_argument() -> None:
 
 
 def test_api_has_no_admin_creation_endpoint() -> None:
-    assert not [path for path in app.openapi()["paths"] if "admin" in path]
+    # Panel admina (``/api/admin``) zarządza tylko istniejącymi kontami, niczego nie zakłada.
+    paths = app.openapi()["paths"]
+    assert not [path for path, methods in paths.items() if "admin" in path and "post" in methods]

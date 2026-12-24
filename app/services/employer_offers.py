@@ -29,6 +29,7 @@ from app.clients.ai_module import AIModuleClient, AIServiceResponseError
 from app.models.domain import (
     ApplicationEntity,
     ApplicationStatus,
+    CompanyApprovalStatus,
     CompanyEntity,
     JobOfferEntity,
     JobOfferStatus,
@@ -280,7 +281,8 @@ async def list_offers(
         EmployerOfferItem(
             **JobOfferResponse.model_validate(offer).model_dump(),
             is_visible=(
-                offer.status == JobOfferStatus.ACTIVE
+                company.approval_status == CompanyApprovalStatus.APPROVED
+                and offer.status == JobOfferStatus.ACTIVE
                 and offer.active_from <= now < offer.expires_at
             ),
             applications_count=count,

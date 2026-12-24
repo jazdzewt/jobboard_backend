@@ -205,3 +205,16 @@ BAN_THRESHOLD = 3
 VIOLATION_WINDOW_SECONDS = 24 * 60 * 60
 # Długość bana na całe API.
 BAN_SECONDS = 20 * 60
+
+# Panel admina: uzasadnienie decyzji i szukany tekst (e-mail, nazwisko, firma, NIP).
+ADMIN_REASON_MAX_LENGTH = 1000
+ADMIN_SEARCH_MAX_LENGTH = 100
+
+# Po ilu sekundach czekania wpis outboxa bez żadnej próby jest zaległy (pętla nie działa).
+OUTBOX_OVERDUE_SECONDS = 5 * 60
+
+# Mail o decyzji w sprawie firmy, którego przez tyle godzin nie udało się wysłać, jest porzucany.
+COMPANY_DECISION_MAIL_HOURS = 72
+
+# Moduł AI sprawdza swoje usługi równolegle, każdą do 5 s.
+AI_HEALTH_TIMEOUT_SECONDS = 8

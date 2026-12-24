@@ -18,6 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.domain import OutboxEntity, OutboxKind
 from app.resources.constants import OUTBOX_GUARD_DELAY_SECONDS, OUTBOX_LATE_GUARD_DELAY_SECONDS
 
+# Rodzaje wpisów, które są mailami; reszta to synchronizacja modułu AI i magazynu plików.
+MAIL_KINDS = (
+    OutboxKind.PASSWORD_RESET_EMAIL,
+    OutboxKind.EMAIL_VERIFICATION,
+    OutboxKind.ACCOUNT_EXISTS_EMAIL,
+    OutboxKind.COMPANY_DECISION_EMAIL,
+)
+
 
 def enqueue(
     db: AsyncSession,

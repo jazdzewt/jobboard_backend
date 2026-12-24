@@ -7,7 +7,6 @@ from fakeredis import FakeAsyncRedis, FakeServer
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
-from app.api.routes import health as health_route
 from app.main import app
 from app.resources.constants import BAN_SECONDS, BAN_THRESHOLD
 from app.security.rate_limit import (
@@ -20,6 +19,7 @@ from app.security.rate_limit import (
     register_rate_limit,
     violations_key,
 )
+from app.services import health as health_service
 
 IP = "1.1.1.1"
 CANDIDATE = {
@@ -266,7 +266,7 @@ def test_api_rate_limit_skips_health(monkeypatch) -> None:
         pass
 
     for check in ("database", "clamav", "redis", "storage"):
-        monkeypatch.setattr(health_route, f"_check_{check}", ok)
+        monkeypatch.setattr(health_service, f"_check_{check}", ok)
     monkeypatch.setattr(api_rate_limit, "limit", 1)
     client = TestClient(app)
 

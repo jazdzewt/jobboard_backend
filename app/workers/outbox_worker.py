@@ -22,6 +22,7 @@ from app.clients.storage import Storage
 from app.database import AsyncSessionLocal
 from app.models.domain import (
     ApplicationEntity,
+    CompanyApprovalStatus,
     CompanyEntity,
     CVFileEntity,
     JobOfferEntity,
@@ -32,6 +33,7 @@ from app.models.domain import (
 )
 from app.models.schemas import ApplicationMatch
 from app.resources.constants import (
+    COMPANY_DECISION_MAIL_HOURS,
     EMAIL_VERIFICATION_TOKEN_HOURS,
     OUTBOX_ALERT_ATTEMPTS,
     OUTBOX_POLL_SECONDS,
@@ -40,13 +42,16 @@ from app.resources.constants import (
     OUTBOX_SEND_TIMEOUT_SECONDS,
     PASSWORD_RESET_TOKEN_MINUTES,
 )
+from app.services.companies import public_company_ids
 from app.services.cvs import cv_storage_path, cv_storage_prefix
 from app.services.employer_offers import offer_details
 from app.services.mails import (
     account_exists_mail,
+    company_decision_mail,
     email_verification_mail,
     password_reset_mail,
 )
+from app.services.outbox import MAIL_KINDS
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +95,13 @@ async def _sync_offer(db: AsyncSession, targets: OutboxTargets, entry: OutboxEnt
     """
     ai, company_id, offer_id = targets.ai, entry.owner_id, entry.entity_id
     offer = await db.get(JobOfferEntity, offer_id)
+    # Zamkniętej oferty, a także oferty firmy zablokowanej albo niezatwierdzonej, nie ma
+    # w wyszukiwarce i dopasowaniach.
+    published = (
+        offer is not None
+        and offer.status != JobOfferStatus.CLOSED
+        and await db.scalar(public_company_ids().where(CompanyEntity.id == company_id)) is not None
+    )
 
     async with _send_timeout():
         if offer is None:
@@ -97,13 +109,16 @@ async def _sync_offer(db: AsyncSession, targets: OutboxTargets, entry: OutboxEnt
             return
 
         # Najpierw status: dla nieaktywnej oferty moduł AI nie liczy dopasowań po zmianie
-        # okresu. Zamkniętej oferty nie da się otworzyć, więc aktywacja nie jest potrzebna.
-        if offer.status == JobOfferStatus.CLOSED:
+        # okresu.
+        if not published:
             await ai.set_offer_inactive(company_id, offer_id)
         await ai.set_offer_period(
             company_id, offer_id, active_from=offer.active_from, expires_at=offer.expires_at
         )
         await ai.set_offer_details(company_id, offer_id, offer_details(offer))
+        if published:
+            # Przywraca ofertę po odblokowaniu właściciela albo zatwierdzeniu firmy.
+            await ai.set_offer_active(company_id, offer_id)
 
         # Treść różni się tylko po nieudanym commicie edycji. Bez porównania każda
         # synchronizacja kasowałaby dopasowania i liczyła je od nowa.
@@ -119,7 +134,8 @@ async def _sync_cv(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
     """Usuwa z modułu AI CV, którego nie ma w bazie, i wyrównuje, które CV jest aktywne.
 
     Aktywność trzeba przywracać, bo moduł AI po przyjęciu nowego CV dezaktywuje
-    poprzednie, także gdy zapis nowego w bazie się nie udał.
+    poprzednie, także gdy zapis nowego w bazie się nie udał. Zablokowany kandydat nie ma
+    w module AI aktywnego CV, więc pracodawcy nie widzą go w dopasowaniach.
     """
     ai, user_id, cv_id = targets.ai, entry.owner_id, entry.entity_id
     cv = await db.get(CVFileEntity, cv_id)
@@ -128,13 +144,18 @@ async def _sync_cv(db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
             CVFileEntity.candidate_id == user_id, CVFileEntity.is_active.is_(True)
         )
     )
+    blocked = active_id is not None and await db.scalar(
+        select(UserEntity.is_blocked).where(UserEntity.id == user_id)
+    )
 
     async with _send_timeout():
         if cv is None:
             await _ignore_missing(ai.delete_cv(user_id, cv_id))
         elif not cv.is_active:
             await ai.set_cv_inactive(user_id, cv_id)
-        if active_id is not None:
+        if active_id is not None and blocked:
+            await ai.set_cv_inactive(user_id, active_id)
+        elif active_id is not None:
             await ai.set_cv_active(user_id, active_id)
 
 
@@ -245,6 +266,19 @@ async def _send_account_exists(
         await _send_mail(targets, entry, account_exists_mail(user), max_age)
 
 
+async def _send_company_decision(
+    db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
+) -> None:
+    """Wysyła pracodawcy aktualną decyzję admina w sprawie jego firmy."""
+    user = await db.get(UserEntity, entry.entity_id)
+    if user is None or user.is_blocked:
+        return
+    company = await db.scalar(select(CompanyEntity).where(CompanyEntity.owner_user_id == user.id))
+    if company is not None and company.approval_status != CompanyApprovalStatus.PENDING:
+        max_age = timedelta(hours=COMPANY_DECISION_MAIL_HOURS)
+        await _send_mail(targets, entry, company_decision_mail(user, company), max_age)
+
+
 _HANDLERS: dict[
     OutboxKind, Callable[[AsyncSession, OutboxTargets, OutboxEntity], Awaitable[None]]
 ] = {
@@ -256,13 +290,9 @@ _HANDLERS: dict[
     OutboxKind.PASSWORD_RESET_EMAIL: _send_password_reset,
     OutboxKind.EMAIL_VERIFICATION: _send_email_verification,
     OutboxKind.ACCOUNT_EXISTS_EMAIL: _send_account_exists,
+    OutboxKind.COMPANY_DECISION_EMAIL: _send_company_decision,
     OutboxKind.APPLICATION_MATCH: _score_application,
 }
-_MAIL_KINDS = (
-    OutboxKind.PASSWORD_RESET_EMAIL,
-    OutboxKind.EMAIL_VERIFICATION,
-    OutboxKind.ACCOUNT_EXISTS_EMAIL,
-)
 
 
 def _schedule_retry(entry: OutboxEntity, error: Exception) -> None:
@@ -306,7 +336,7 @@ async def process_next(targets: OutboxTargets) -> bool:
             .where(OutboxEntity.available_at <= datetime.now(UTC))
             # Maile pierwsze: użytkownik na nie czeka, a zawieszony moduł AI potrafi
             # zająć pętlę na minutę przy każdym wpisie.
-            .order_by(OutboxEntity.kind.not_in(_MAIL_KINDS), OutboxEntity.id)
+            .order_by(OutboxEntity.kind.not_in(MAIL_KINDS), OutboxEntity.id)
             .limit(1)
         )
         if entry is None:

@@ -21,7 +21,7 @@ from app.security.rate_limit import (
 )
 from app.services.accounts import REGISTRATION_ACCEPTED, build_user, register_account
 from app.services.companies import delete_employer_account as delete_employer
-from app.services.companies import get_own_company
+from app.services.companies import get_own_company, update_company
 from app.validators.base import InputValidator
 
 router = APIRouter()
@@ -115,9 +115,12 @@ async def update_company_profile(
     """Zmienia podane pola profilu firmy; pominięte pola zostają bez zmian.
 
     Nazwa i opis są sprawdzane z blacklistą słów. Miasto podaje się w ogłoszeniu, nie w firmie.
+    Nazwy i NIP-u nie da się zmienić po zatwierdzeniu firmy przez admina. Zmiana profilu
+    odrzuconej firmy zgłasza ją do ponownej oceny.
 
     Raises:
         HTTPException: 401/403 jak w ``require_role``, 404, gdy pracodawca nie ma firmy,
+            409 przy zmianie nazwy albo NIP-u zatwierdzonej firmy,
             422 przy niepoprawnych danych albo słowie z blacklisty.
     """
     changes = body.model_dump(exclude_unset=True)
@@ -125,12 +128,7 @@ async def update_company_profile(
         if changes.get(field):
             validate_text(changes[field], blacklist_validator)
 
-    company = await get_own_company(db, user)
-    for field, value in changes.items():
-        setattr(company, field, value)
-    await db.commit()
-
-    return company
+    return await update_company(db, user, changes)
 
 
 @router.put(

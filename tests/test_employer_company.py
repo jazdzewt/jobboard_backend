@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.clients import antivirus
 from app.main import app
-from app.models.domain import CompanyEntity, UserEntity, UserRole
+from app.models.domain import CompanyApprovalStatus, CompanyEntity, UserEntity, UserRole
 from app.resources.constants import (
     COMPANY_DESCRIPTION_MAX_LENGTH,
     MAX_LOGO_BYTES,
@@ -34,6 +34,7 @@ def _company(owner: UserEntity, **overrides) -> CompanyEntity:
         "nip": None,
         "logo": None,
         "logo_content_type": None,
+        "approval_status": CompanyApprovalStatus.PENDING,
     }
     return CompanyEntity(**(fields | overrides))
 
@@ -78,6 +79,8 @@ def test_get_company_returns_profile(employer) -> None:
         "description": None,
         "nip": None,
         "has_logo": False,
+        "approval_status": "pending",
+        "rejection_reason": None,
     }
 
 
@@ -151,13 +154,51 @@ def test_patch_null_required_field_returns_422(employer, session, field) -> None
     session.commit.assert_not_awaited()
 
 
-def test_patch_ignores_nip(employer) -> None:
+def test_patch_nip_before_approval(employer) -> None:
     user, company = employer
+
+    response = client.patch(URL, json={"nip": "123-456-32-18"}, headers=bearer(user))
+
+    assert response.status_code == 200
+    assert company.nip == "1234563218"
+    assert company.approval_status == CompanyApprovalStatus.PENDING
+
+
+@pytest.mark.parametrize("changes", [{"name": "Cudza firma"}, {"nip": "1234563218"}])
+def test_patch_name_and_nip_are_frozen_after_approval(employer, session, changes) -> None:
+    """Inaczej zatwierdzona firma mogłaby zmienić nazwę na cudzą."""
+    user, company = employer
+    company.approval_status = CompanyApprovalStatus.APPROVED
+
+    response = client.patch(URL, json=changes, headers=bearer(user))
+
+    assert response.status_code == 409
+    assert (company.name, company.nip) == ("Firma", None)
+    session.commit.assert_not_awaited()
+
+
+def test_patch_of_approved_company_allows_other_fields_and_same_name(employer) -> None:
+    user, company = employer
+    company.approval_status = CompanyApprovalStatus.APPROVED
+
+    response = client.patch(
+        URL, json={"name": "Firma", "description": "Nowy opis"}, headers=bearer(user)
+    )
+
+    assert response.status_code == 200
+    assert company.description == "Nowy opis"
+    assert company.approval_status == CompanyApprovalStatus.APPROVED
+
+
+def test_patch_resubmits_rejected_company(employer) -> None:
+    user, company = employer
+    company.approval_status = CompanyApprovalStatus.REJECTED
+    company.rejection_reason = "Zły NIP"
 
     response = client.patch(URL, json={"nip": "1234563218"}, headers=bearer(user))
 
-    assert response.status_code == 200
-    assert company.nip is None
+    assert response.json()["approval_status"] == "pending"
+    assert response.json()["rejection_reason"] is None
 
 
 @pytest.mark.parametrize("field", ["name", "description"])

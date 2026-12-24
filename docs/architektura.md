@@ -27,7 +27,8 @@ jobboard_backend/
 │   │       ├── user_applications.py     # /api/applications – aplikacje kandydata
 │   │       ├── employer_applications.py # /api/employer/applications – aplikacje dla pracodawcy
 │   │       ├── constants.py     # /api/constants – limity, listy wartości, miasta
-│   │       └── health.py        # /api/health – stan zależności
+│   │       ├── admin.py         # /api/admin – konta, firmy, historia działań, stan modułów
+│   │       └── health.py        # /api/health – działa albo nie, dla monitoringu
 │   ├── clients/                 # Klienci usług zewnętrznych
 │   │   ├── ai_module.py         # Moduł AI (httpx)
 │   │   ├── antivirus.py         # ClamAV (protokół clamd po TCP)
@@ -50,6 +51,8 @@ jobboard_backend/
 │   │   ├── employer_offers.py   # Oferty: lista z liczbą aplikacji, process, save, edycja, przedłużanie, zamykanie
 │   │   ├── offer_search.py      # Publiczne wyszukiwanie i podgląd
 │   │   ├── applications.py      # Aplikacje: odpowiedzi, statusy, plik CV
+│   │   ├── admin.py             # Blokady, decyzje o firmach, historia, zaległe zadania
+│   │   ├── health.py            # Sprawdzanie bazy, ClamAV, Redisa i magazynu
 │   │   ├── outbox.py            # Dodawanie wpisów do outboxa
 │   │   ├── ai_errors.py         # Błędy modułu AI → odpowiedzi HTTP
 │   │   ├── ai_constants.py      # Stałe z modułu AI z cache w Redisie
@@ -157,6 +160,31 @@ Role: `candidate`, `employer`, `admin`. Rola jest ustawiana przez serwer zależn
 
 - `get_current_user` odczytuje token i wczytuje użytkownika z bazy **przy każdym żądaniu**. Blokada, usunięcie konta i zmiana hasła działają więc od razu.
 - `require_role(UserRole.EMPLOYER, verified_email=True)` dodatkowo sprawdza rolę i potwierdzony adres.
+- Rolę admina sprawdza cały router `admin.py`, a nie pojedyncze endpointy, więc nowego endpointu nie da się przez pomyłkę zostawić otwartego.
+
+### Panel admina
+
+**Blokada konta** (`users.is_blocked`) odbiera dostęp od następnego żądania. Oferty zablokowanego pracodawcy znikają z wyszukiwarki od razu (`offer_visible`), a z modułu AI przez outbox; tak samo aktywne CV zablokowanego kandydata. Odblokowanie wszystko przywraca. Kont adminów nie da się zablokować, żeby przejęte konto admina nie odcięło pozostałych.
+
+**Zatwierdzanie firm** (`companies.approval_status`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: rejestracja
+    pending --> approved: admin (po potwierdzeniu e-maila)
+    pending --> rejected: admin, z powodem
+    rejected --> pending: pracodawca poprawia profil
+    rejected --> approved: admin
+    approved --> rejected: admin cofa zatwierdzenie
+```
+
+- Oferty dodaje tylko zatwierdzona firma (`get_approved_company`) i tylko jej oferty widzą kandydaci.
+- Nazwa i NIP są po zatwierdzeniu zamrożone, inaczej firma mogłaby zmienić nazwę na cudzą.
+- Odrzucenie ukrywa oferty, ale nie odbiera dostępu do otrzymanych aplikacji. Od tego jest blokada.
+
+**Historia działań** (`admin_actions`) mówi, kto, wobec kogo, co i dlaczego zrobił. Wpis powstaje w tej samej transakcji co zmiana. Tabela nie ma kluczy obcych, więc wpisy przetrwają usunięcie konta, ale zostaje w nich tylko `id`, bez adresu e-mail. Aplikacja tych wpisów nie zmienia ani nie usuwa.
+
+**Stan systemu:** `/api/admin/health` pokazuje wyniki sprawdzeń backendu i modułu AI razem, a `/api/admin/outbox` niewysłane maile i nieudane synchronizacje (sekcja 7).
 
 Niepotwierdzony użytkownik może się logować, edytować profil i usunąć konto, ale nie może dodać CV ani oferty (`/process` i `/save`).
 
@@ -255,7 +283,7 @@ Ten sam schemat co CV, z różnicami:
 
 ### Status i widoczność
 
-Oferta jest widoczna, gdy `status = active` i `active_from ≤ teraz < expires_at`. Wygaśnięcie wynika tylko z dat, status się wtedy nie zmienia.
+Oferta jest widoczna, gdy `status = active`, `active_from ≤ teraz < expires_at`, firma jest zatwierdzona, a jej właściciel nie jest zablokowany. Wygaśnięcie wynika tylko z dat, status się wtedy nie zmienia.
 
 ```mermaid
 stateDiagram-v2
@@ -328,26 +356,28 @@ flowchart LR
 
 | Rodzaj | Co robi worker |
 |---|---|
-| `offer` | usuwa ofertę z modułu AI, gdy nie ma jej w bazie; inaczej wyrównuje status, okres publikacji, kopię pól i treść |
-| `cv` | usuwa CV z modułu AI, gdy nie ma go w bazie; wyrównuje, które CV jest aktywne |
+| `offer` | usuwa ofertę z modułu AI, gdy nie ma jej w bazie; inaczej wyrównuje status (także po blokadzie i decyzji o firmie), okres publikacji, kopię pól i treść |
+| `cv` | usuwa CV z modułu AI, gdy nie ma go w bazie; wyrównuje, które CV jest aktywne (u zablokowanego kandydata żadne) |
 | `cv_file` | usuwa plik z magazynu, gdy CV nie ma w bazie |
 | `company` | usuwa wszystkie oferty usuniętej firmy z modułu AI |
 | `candidate` | usuwa wszystkie CV usuniętego kandydata z modułu AI i prefiks `cvs/{user_id}/` z magazynu |
 | `password_reset_email` | wysyła link do resetu hasła |
 | `email_verification` | wysyła link potwierdzający, jeśli adres nie jest jeszcze potwierdzony |
 | `account_exists_email` | informuje właściciela konta, że ktoś próbował zarejestrować jego adres |
+| `company_decision_email` | informuje pracodawcę o zatwierdzeniu albo odrzuceniu firmy |
 | `application_match` | pobiera wynik dopasowania CV do oferty i zapisuje go w aplikacji; gdy CV nie ma skilli, rezygnuje |
 
 Wpis nie mówi, co się zmieniło. Worker czyta aktualny stan, więc kolejność i powtórzenia nie szkodzą. Wyjątkiem są maile, które po awarii mogą przyjść dwa razy.
 
-**Nowy rodzaj wpisu** to nowa wartość w `OutboxKind`, handler w `_HANDLERS` i zmiana ograniczenia `CHECK` `outbox_kind` w istniejących bazach.
+**Nowy rodzaj wpisu** to nowa wartość w `OutboxKind`, handler w `_HANDLERS`, przy mailu także `MAIL_KINDS`, i zmiana ograniczenia `CHECK` `outbox_kind` w istniejących bazach.
 
 ### Działanie pętli (`app/workers/outbox_worker.py`)
 
 - Działa w procesie API, sprawdza wpisy co 1 s. Przy kilku procesach blokada w Postgresie (`pg_try_advisory_xact_lock`) dopuszcza jednego nadawcę naraz.
 - Maile mają pierwszeństwo przed resztą.
 - Jedna próba trwa maks. 60 s. Po błędzie odstęp rośnie dwukrotnie: 5 s, 10 s, 20 s… do 10 minut, bez limitu prób. Od 10. próby błąd jest logowany jako `ERROR`.
-- Maile są porzucane, gdy czekają dłużej niż ważność linku (30 min / 24 h).
+- Maile są porzucane, gdy czekają dłużej niż ważność linku (30 min / 24 h), a mail o decyzji w sprawie firmy po 72 h.
+- Zaległe wpisy (po nieudanej próbie albo czekające ponad 5 min) pokazuje adminowi `GET /api/admin/outbox`.
 
 ### Strażnicy
 
@@ -449,11 +479,12 @@ erDiagram
 |----------------------|------------------------------------------------------------------------------------|
 | `users`              | `email` (unikalny, małe litery), `password_hash`, `token_version`, `role`, `email_verified_at`, `is_blocked` |
 | `candidate_profiles` | `user_id` (PK), `first_name`, `last_name`, `phone`, `preferred_city`               |
-| `companies`          | `owner_user_id` (unikalny), `name`, `contact_email`, `description`, `nip`, `logo` (BYTEA, ładowane leniwie), `logo_content_type` |
+| `companies`          | `owner_user_id` (unikalny), `name`, `contact_email`, `description`, `nip`, `logo` (BYTEA, ładowane leniwie), `logo_content_type`, `approval_status`, `approval_decided_at`, `rejection_reason` |
 | `cv_files`           | `candidate_id`, `filename`, `storage_path` (unikalna), `is_active`, `consent_at`   |
 | `job_offers`         | `company_id`, `title`, `description`, `work_mode`, `city`, `contract_type`, `salary_*`, `status`, `active_from`, `expires_at`, `application_form` (JSONB) |
 | `applications`       | `offer_id`, `candidate_id` (para unikalna), `cv_file_id`, `status`, `answers` (JSONB), `match_score`, `match_details` (JSONB), `applied_at` |
 | `outbox`             | `kind`, `entity_id`, `owner_id`, `available_at`, `attempts`, `last_error`; bez kluczy obcych |
+| `admin_actions`      | `action`, `admin_id`, `user_id`, `reason`, `company_name`, `company_nip`, `created_at`; bez kluczy obcych |
 
 - Usuwanie jest kaskadowe (`ON DELETE CASCADE`) z wyjątkiem `applications.cv_file_id`: CV wysłanego z aplikacją nie da się usunąć osobno, ale usunięcie całego konta przechodzi.
 - Enumy to `VARCHAR` z ograniczeniem `CHECK`, a nie natywny typ Postgresa.
@@ -486,8 +517,8 @@ erDiagram
 | GET, PATCH | `/api/cvs/attributes/{cv_id}` | kandydat | Atrybuty CV |
 | DELETE | `/api/cvs/delete/{cv_id}` | kandydat | Usunięcie CV |
 | GET | `/api/employer/offers` | pracodawca | Lista własnych ofert z liczbą aplikacji |
-| POST | `/api/employer/offers/process` | pracodawca ✉ | Dane oferty, propozycja atrybutów |
-| POST | `/api/employer/offers/save` | pracodawca ✉ | Zapis oferty |
+| POST | `/api/employer/offers/process` | pracodawca ✉ ✔ | Dane oferty, propozycja atrybutów |
+| POST | `/api/employer/offers/save` | pracodawca ✉ ✔ | Zapis oferty |
 | GET, PATCH | `/api/employer/offers/attributes/{offer_id}` | pracodawca | Oferta z atrybutami, edycja |
 | GET | `/api/employer/offers/matches/{offer_id}` | pracodawca | Pasujący kandydaci, anonimowo |
 | PUT | `/api/employer/offers/extend/{offer_id}` | pracodawca | Przedłużenie lub wznowienie |
@@ -506,9 +537,19 @@ erDiagram
 | GET | `/api/constants` | publiczny | Limity i listy wartości backendu |
 | GET | `/api/constants/attributes` | publiczny | Kategorie, doświadczenie, limity skilli (z modułu AI) |
 | GET | `/api/constants/cities` | publiczny | Miasta i podpowiedzi |
-| GET | `/api/health` | publiczny | Stan bazy, ClamAV, Redisa i magazynu |
+| GET | `/api/health` | publiczny | Czy aplikacja działa, bez szczegółów |
+| GET | `/api/admin/users` | admin | Wszystkie konta, filtry i wyszukiwanie |
+| GET | `/api/admin/users/{user_id}` | admin | Szczegóły konta |
+| PUT | `/api/admin/users/block/{user_id}` | admin | Blokada z powodem |
+| PUT | `/api/admin/users/unblock/{user_id}` | admin | Odblokowanie |
+| GET | `/api/admin/companies` | admin | Firmy, np. czekające na decyzję |
+| PUT | `/api/admin/companies/approve/{company_id}` | admin | Zatwierdzenie firmy |
+| PUT | `/api/admin/companies/reject/{company_id}` | admin | Odrzucenie z powodem albo cofnięcie zatwierdzenia |
+| GET | `/api/admin/actions` | admin | Historia działań adminów |
+| GET | `/api/admin/health` | admin | Stan backendu i modułu AI |
+| GET | `/api/admin/outbox` | admin | Niewysłane maile i nieudane synchronizacje |
 
-✉ – wymaga potwierdzonego adresu e-mail.
+✉ – wymaga potwierdzonego adresu e-mail. ✔ – wymaga firmy zatwierdzonej przez admina.
 
 Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
 
@@ -527,7 +568,7 @@ Logowanie, tokeny i ukrywanie istnienia kont opisuje sekcja 4, limity i bany sek
 | Zgadnięcie sekretu | `jwt_secret`, `rate_limit_secret` i `ai_api_key` mają min. 32 znaki, inaczej aplikacja nie startuje | `app/config.py` |
 | Obca strona czyta odpowiedzi API w przeglądarce | CORS tylko dla `FRONTEND_URL` | `app/main.py` |
 | Zgadywanie typu treści, ramki, połączenie bez HTTPS | `nosniff`, `X-Frame-Options`, `Referrer-Policy`, HSTS | `app/security/headers.py` |
-| Szczegóły usług w odpowiedziach | `/api/health` zwraca samo `error`, opis jest w logach; Swagger tylko przy `API_DOCS=true` | `app/api/routes/health.py` |
+| Szczegóły usług w odpowiedziach | publiczny `/api/health` zwraca samo `ok` albo `error`, wyniki poszczególnych usług widzi admin, a opis błędu jest w logach; Swagger tylko przy `API_DOCS=true` | `app/api/routes/health.py` |
 
 **Rozmiar żądania.** FastAPI wczytuje całe body, zanim sprawdzi token, dlatego limit jest w middleware ASGI, przed aplikacją. Za duży `Content-Length` jest odrzucany od razu, a przy wysyłce bez niego (chunked) odbieranie kończy się po przekroczeniu limitu.
 
@@ -545,17 +586,17 @@ Logowanie, tokeny i ukrywanie istnienia kont opisuje sekcja 4, limity i bany sek
 - **Aplikacje:** kandydat nie może wycofać aplikacji i nie dostaje maila o zmianie statusu.
 - **Brak list:** kandydat nie ma endpointu z listą swoich CV, a pracodawca z listą swoich ofert. Identyfikatory są zwracane tylko przy zapisie. Nie da się też zmienić aktywnego CV ani pobrać pliku PDF.
 - **Logo firmy:** widzi je tylko właściciel, brak publicznego endpointu.
-- **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma endpointów dla admina ani sposobu na zablokowanie konta przez API. Konto admina zakłada się tylko na serwerze: `scripts/create_admin_account.py`.
+- **Panel admina:** nie pokazuje logów i nie zdejmuje banów IP. Konto admina zakłada się tylko na serwerze: `scripts/create_admin_account.py`; nie ma ono drugiego składnika logowania.
 
 **Bezpieczeństwo i wdrożenie**
 - **Moduł AI ufa backendowi.** Wymaga wspólnego klucza, ale nie sprawdza, do kogo należy CV lub oferta. Musi być niedostępny z zewnątrz.
 - **Blacklista jest pusta**, więc na razie niczego nie odrzuca. Imiona i dane firm nie przechodzą przez moderację LLM, więc nie są sprawdzane wcale.
-- **NIP** ma sprawdzaną tylko cyfrę kontrolną, nie istnienie firmy.
+- **NIP** ma sprawdzaną tylko cyfrę kontrolną, nie istnienie firmy. Admin musi to sprawdzić sam przed zatwierdzeniem.
 - **Surowe bany:** wspólny adres IP (uczelnia, biuro) może dostać bana po trzech odrzuceniach. Ban obejmuje też `/api/health`, więc monitoring może zgłosić fałszywą awarię.
 
 **Działanie**
 - **Brak narzędzia do migracji:** tabele tworzy `create_all`, które nie zmienia istniejących tabel. Nowe kolumny i zmiany `CHECK` trzeba wprowadzić w istniejącej bazie ręcznie, skryptami z `docs/migracje/`.
-- **`/api/health` nie sprawdza modułu AI ani poczty.** Warto obserwować zaległe wpisy: `SELECT * FROM outbox WHERE attempts >= 10`.
+- **Publiczny `/api/health` nie sprawdza modułu AI ani poczty.** Moduł AI widać w `/api/admin/health`, a kłopoty z pocztą w `/api/admin/outbox`, ale nikt nie dostaje o nich powiadomienia.
 - **Zapis utracony w module AI:** jeśli przyjmie on `/save`, ale jego worker ostatecznie nie zapisze rekordu, wpis w outboxie jest ponawiany bez końca, a ofertę lub CV trzeba dodać od nowa.
 
 ---
@@ -564,8 +605,8 @@ Logowanie, tokeny i ukrywanie istnienia kont opisuje sekcja 4, limity i bany sek
 
 Pełny opis z uzasadnieniem jest w `to_implement.txt`. Najważniejsze:
 
-- Wymagany NIP weryfikowany w rejestrze REGON i zatwierdzanie kont pracodawców przez admina.
+- Wymagany NIP weryfikowany w rejestrze REGON.
 - Refresh tokeny (wylogowanie jednego urządzenia) i token w ciasteczku httpOnly.
-- Panel administratora (`admin.py`).
+- Panel admina: logi (Dozzle albo Grafana z Lokim), drugi składnik logowania, zdejmowanie banów.
 - Łagodniejsze bany, limity IPv6 po prefiksie, wyłączenie health z banów.
 - Bezpieczeństwo: RLS w bazie, przypięte i skanowane zależności, logowanie dopiero po potwierdzeniu e-maila.

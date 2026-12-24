@@ -13,6 +13,7 @@ from app.clients.mail import MailError
 from app.clients.storage import StorageError
 from app.models.domain import (
     ApplicationEntity,
+    CompanyApprovalStatus,
     CompanyEntity,
     CVFileEntity,
     JobOfferEntity,
@@ -52,7 +53,7 @@ def db(monkeypatch) -> MagicMock:
     return session
 
 
-def _queue(db: MagicMock, kind: OutboxKind, entity=None, active_cv_id=None, attempts=0):
+def _queue(db: MagicMock, kind: OutboxKind, entity=None, scalars=(None,), attempts=0):
     """Jeden gotowy wpis; ``entity`` to rekord w bazie albo ``None``, gdy go nie ma."""
     entry = OutboxEntity(
         id=1,
@@ -63,8 +64,8 @@ def _queue(db: MagicMock, kind: OutboxKind, entity=None, active_cv_id=None, atte
         available_at=datetime.now(UTC),
         attempts=attempts,
     )
-    # Kolejno: blokada nadawcy, wpis, aktywne CV (tylko dla wpisów o CV).
-    db.scalar = AsyncMock(side_effect=[True, entry, active_cv_id])
+    # Kolejno: blokada nadawcy, wpis i wyniki zapytań samej obsługi wpisu.
+    db.scalar = AsyncMock(side_effect=[True, entry, *scalars])
     db.get = AsyncMock(return_value=entity)
     return entry
 
@@ -93,7 +94,7 @@ def _offer(**overrides) -> JobOfferEntity:
 
 async def test_offer_state_is_sent_to_ai(db, targets) -> None:
     offer = _offer()
-    entry = _queue(db, OutboxKind.OFFER, offer)
+    entry = _queue(db, OutboxKind.OFFER, offer, scalars=(uuid4(),))
     targets.ai.get_offer_attributes.return_value = {
         "title": "Python developer",
         "description": "Opis",
@@ -108,6 +109,7 @@ async def test_offer_state_is_sent_to_ai(db, targets) -> None:
     targets.ai.set_offer_details.assert_awaited_once()
     assert targets.ai.set_offer_details.await_args.args[2]["salary_max"] == "2000.00"
     targets.ai.set_offer_inactive.assert_not_awaited()
+    targets.ai.set_offer_active.assert_awaited_once_with(*ids)
     # Ta sama treść: bez niepotrzebnego liczenia dopasowań od nowa.
     targets.ai.update_offer_attributes.assert_not_awaited()
     db.delete.assert_awaited_once_with(entry)
@@ -119,6 +121,15 @@ async def test_closed_offer_is_deactivated_in_ai(db, targets) -> None:
     await process_next(targets)
 
     targets.ai.set_offer_inactive.assert_awaited_once_with(entry.owner_id, entry.entity_id)
+
+
+async def test_offer_of_blocked_or_unapproved_company_is_deactivated_in_ai(db, targets) -> None:
+    entry = _queue(db, OutboxKind.OFFER, _offer(), scalars=(None,))
+
+    await process_next(targets)
+
+    targets.ai.set_offer_inactive.assert_awaited_once_with(entry.owner_id, entry.entity_id)
+    targets.ai.set_offer_active.assert_not_awaited()
 
 
 async def test_offer_text_is_restored_after_failed_edit(db, targets) -> None:
@@ -167,12 +178,22 @@ async def test_existing_offer_missing_in_ai_is_retried(db, targets) -> None:
 
 async def test_cv_missing_in_db_is_deleted_and_previous_one_reactivated(db, targets) -> None:
     active_id = uuid4()
-    entry = _queue(db, OutboxKind.CV, None, active_cv_id=active_id)
+    entry = _queue(db, OutboxKind.CV, None, scalars=(active_id, False))
 
     await process_next(targets)
 
     targets.ai.delete_cv.assert_awaited_once_with(entry.owner_id, entry.entity_id)
     targets.ai.set_cv_active.assert_awaited_once_with(entry.owner_id, active_id)
+
+
+async def test_active_cv_of_blocked_candidate_is_deactivated_in_ai(db, targets) -> None:
+    active_id = uuid4()
+    entry = _queue(db, OutboxKind.CV, CVFileEntity(is_active=True), scalars=(active_id, True))
+
+    await process_next(targets)
+
+    targets.ai.set_cv_inactive.assert_awaited_once_with(entry.owner_id, active_id)
+    targets.ai.set_cv_active.assert_not_awaited()
 
 
 async def test_deleted_active_cv_leaves_no_active_one(db, targets) -> None:
@@ -396,7 +417,7 @@ def _application(**overrides) -> ApplicationEntity:
 
 async def test_application_gets_match_with_details(db, targets) -> None:
     application, company_id = _application(), uuid4()
-    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, company_id)
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, scalars=(company_id,))
     targets.ai.score_cv.return_value = MATCH
 
     assert await process_next(targets) is True
@@ -424,7 +445,7 @@ async def test_deleted_or_scored_application_is_skipped(db, targets, application
 )
 async def test_application_match_is_retried(db, targets, error) -> None:
     application = _application()
-    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, uuid4())
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, scalars=(uuid4(),))
     targets.ai.score_cv.side_effect = error
 
     await process_next(targets)
@@ -436,7 +457,7 @@ async def test_application_match_is_retried(db, targets, error) -> None:
 
 async def test_cv_without_skills_is_not_retried(db, targets) -> None:
     application = _application()
-    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, uuid4())
+    entry = _queue(db, OutboxKind.APPLICATION_MATCH, application, scalars=(uuid4(),))
     targets.ai.score_cv.side_effect = AIServiceResponseError(422, "CV has no skills!")
 
     await process_next(targets)
@@ -453,4 +474,39 @@ async def test_account_exists_mail_is_sent_without_token(db, targets) -> None:
     message = targets.mail.send.await_args.kwargs
     assert message["to"] == "jan@example.com"
     assert "token" not in message["text"] + message["html"]
+    db.delete.assert_awaited_once_with(entry)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [("approved", None, "została zatwierdzona"), ("rejected", "Zły <NIP>", "Powód: Zły <NIP>")],
+)
+async def test_company_decision_mail(db, targets, status, reason, expected) -> None:
+    company = CompanyEntity(
+        name="Firma", approval_status=CompanyApprovalStatus(status), rejection_reason=reason
+    )
+    user = make_user(UserRole.EMPLOYER, "hash")
+    _queue(db, OutboxKind.COMPANY_DECISION_EMAIL, user, scalars=(company,))
+
+    await process_next(targets)
+
+    message = targets.mail.send.await_args.kwargs
+    assert message["to"] == user.email
+    assert expected in message["text"]
+    assert "<NIP>" not in message["html"]
+
+
+async def test_no_decision_mail_when_company_is_pending_again(db, targets) -> None:
+    """Pracodawca zdążył poprawić dane, zanim mail o odrzuceniu wyszedł."""
+    company = CompanyEntity(name="Firma", approval_status=CompanyApprovalStatus.PENDING)
+    entry = _queue(
+        db,
+        OutboxKind.COMPANY_DECISION_EMAIL,
+        make_user(UserRole.EMPLOYER, "hash"),
+        scalars=(company,),
+    )
+
+    await process_next(targets)
+
+    targets.mail.send.assert_not_awaited()
     db.delete.assert_awaited_once_with(entry)
