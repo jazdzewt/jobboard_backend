@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from getpass import getpass
 from pathlib import Path
 
-from fastapi import HTTPException
 from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -27,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 from app.database import AsyncSessionLocal, engine, init_db
 from app.models.domain import UserEntity, UserRole
 from app.models.schemas import Password
-from app.services.accounts import build_user
+from app.services.accounts import build_user, email_taken
 
 
 class CommandError(Exception):
@@ -76,13 +75,13 @@ async def create_admin(email: str, password: str) -> UserEntity:
     try:
         await init_db()
         async with AsyncSessionLocal() as db:
+            if await email_taken(db, email):
+                raise CommandError("Account with this email already exists!")
+            user = await build_user(email, password, UserRole.ADMIN)
+            user.email_verified_at = datetime.now(UTC)
+            db.add(user)
             try:
-                user = await build_user(db, email, password, UserRole.ADMIN)
-                user.email_verified_at = datetime.now(UTC)
-                db.add(user)
                 await db.commit()
-            except HTTPException as e:
-                raise CommandError(e.detail) from None
             except IntegrityError:
                 raise CommandError("Account with this email already exists!") from None
         return user

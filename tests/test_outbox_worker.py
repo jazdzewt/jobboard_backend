@@ -443,3 +443,14 @@ async def test_cv_without_skills_is_not_retried(db, targets) -> None:
 
     assert application.match_score is None
     db.delete.assert_awaited_once_with(entry)
+
+
+async def test_account_exists_mail_is_sent_without_token(db, targets) -> None:
+    entry = _queue(db, OutboxKind.ACCOUNT_EXISTS_EMAIL, make_user(UserRole.CANDIDATE, "hash"))
+
+    await process_next(targets)
+
+    message = targets.mail.send.await_args.kwargs
+    assert message["to"] == "jan@example.com"
+    assert "token" not in message["text"] + message["html"]
+    db.delete.assert_awaited_once_with(entry)

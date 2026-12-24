@@ -6,7 +6,13 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.clients.ai_module import AIModuleClient, AIServiceError, AIServiceResponseError
+from app.clients.ai_module import (
+    AIModuleClient,
+    AIServiceError,
+    AIServiceResponseError,
+    connect_ai_module_client,
+)
+from app.config import settings
 
 
 def _client(handler) -> AIModuleClient:
@@ -388,3 +394,30 @@ async def test_search_offers_sends_filters_and_paging() -> None:
         ("city", "Kraków"),
         ("salary_min", "12000"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_connected_client_sends_api_key(monkeypatch) -> None:
+    seen: list[httpx.Request] = []
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+
+    async with connect_ai_module_client() as client:
+        await client.get_constants()
+
+    assert seen[0].headers["X-Internal-Api-Key"] == settings.ai_api_key.get_secret_value()
+
+
+@pytest.mark.asyncio
+async def test_rejected_api_key_is_not_passed_as_response_error() -> None:
+    """Inaczej użytkownik dostałby 401, jakby wygasło jego logowanie."""
+    client = _client(lambda _: httpx.Response(401, json={"detail": "Invalid API key!"}))
+
+    with pytest.raises(AIServiceError) as error:
+        await client.get_constants()
+
+    assert not isinstance(error.value, AIServiceResponseError)

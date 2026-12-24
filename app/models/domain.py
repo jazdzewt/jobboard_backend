@@ -102,6 +102,7 @@ class OutboxKind(StrEnum):
     CANDIDATE = "candidate"
     PASSWORD_RESET_EMAIL = "password_reset_email"
     EMAIL_VERIFICATION = "email_verification"
+    ACCOUNT_EXISTS_EMAIL = "account_exists_email"
     APPLICATION_MATCH = "application_match"
 
 

@@ -1,17 +1,23 @@
+# Porty tylko na 127.0.0.1: usługi są dostępne wyłącznie z tego komputera.
 services:
   db:
     image: postgres:16
     container_name: jobboard_backend_db
-    env_file: .env
+    # Bez env_file: kontener dostaje tylko te zmienne, a nie całe .env (z JWT_SECRET itd.).
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      # Rola aplikacji bez uprawnień superusera (docker/app_role.sql)
+      APP_DB_USER: ${APP_DB_USER:?APP_DB_USER is not set in .env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is not set in .env}
     # 5432 na hoście zajmuje baza modułu jobboard, więc domyślnie 5433
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      # Przy pierwszym starcie uruchamia go obraz, a w istniejącej bazie scripts/start.py
+      - ./docker/app_role.sql:/docker-entrypoint-initdb.d/app_role.sql:ro
     restart: unless-stopped
 
   clamav:
@@ -25,7 +31,7 @@ services:
       FRESHCLAM_CHECKS: ${CLAMAV_FRESHCLAM_CHECKS:-12}
       CLAMD_STARTUP_TIMEOUT: ${CLAMAV_STARTUP_TIMEOUT:-1800}
     ports:
-      - "${CLAMAV_PORT:-3310}:3310"
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
     volumes:
       - clamav_data:/var/lib/clamav
     restart: unless-stopped
@@ -35,10 +41,13 @@ services:
     container_name: jobboard_backend_redis
     # Liczniki limitera żądań i godzinne szkice CV: nic nie jest zapisywane na dysk,
     # restart kontenera po prostu je zeruje.
-    command: redis-server --save "" --appendonly no
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${REDIS_PASSWORD}"]
+    environment:
+      # Hasło dla redis-cli w kontenerze (np. ping w scripts/_docker.py)
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is not set in .env}
     # 6379 na hoście zajmuje Redis modułu jobboard, więc domyślnie 6380
     ports:
-      - "${REDIS_PORT:-6380}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
     restart: unless-stopped
 
   seaweedfs:
@@ -64,7 +73,7 @@ services:
         EOF
         exec weed server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/tmp/s3.json
     ports:
-      - "${S3_PORT:-8333}:8333"
+      - "127.0.0.1:${S3_PORT:-8333}:8333"
     volumes:
       - seaweedfs_data:/data
     restart: unless-stopped

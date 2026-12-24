@@ -41,24 +41,35 @@ Potem uzupełnij `.env`:
 - `POSTGRES_PASSWORD`: dowolne hasło. Kontener bazy ustawia je przy **pierwszym**
   starcie. Późniejsza zmiana w `.env` nie zmienia hasła w istniejącym wolumenie
   (zob. punkt 6, `down -v`).
+- `APP_DB_USER`, `APP_DB_PASSWORD`: rola, na której aplikacja łączy się z bazą, bez uprawnień superusera
+  (hasło wygeneruj jak `RATE_LIMIT_SECRET`). `scripts/start.py` zakłada ją i aktualizuje jej hasło przy każdym starcie.
 - `DATABASE_URL`: zamień `<...>` na wartości z `.env`, np.
-  `postgresql+asyncpg://jobboard_backend:<hasło>@localhost:5433/jobboard_backend_db`.
+  `postgresql+asyncpg://jobboard_backend_app:<APP_DB_PASSWORD>@localhost:5433/jobboard_backend_db`.
   Ta zmienna nie ma wartości domyślnej, więc bez niej aplikacja ani testy nie wystartują.
 - `AI_BASE_URL`: adres modułu AI (repozytorium `jobboard`), do którego backend wysyła CV.
   Oba API domyślnie startują na porcie `8000`, więc moduł AI uruchom na innym
   (`--port 8001`). Bez działającego modułu AI dodawanie CV zwraca `503`.
-- `CLAMAV_*`, `REDIS_*`, `S3_PORT`, `S3_ENDPOINT_URL`, `S3_BUCKET`: wartości z `.env.example` pasują
+- `AI_API_KEY`: klucz, którym backend uwierzytelnia się w module AI, wygenerowany tak jak
+  `RATE_LIMIT_SECRET`. Ta sama wartość musi być w `.env` repozytorium `jobboard`.
+  Bez wartości domyślnej, więc bez niego aplikacja ani testy nie wystartują.
+- `REDIS_PASSWORD`, `REDIS_URL`: hasło Redisa (wygeneruj jak `RATE_LIMIT_SECRET`) i adres, w którym zamieniasz
+  `<REDIS_PASSWORD>` na to hasło. Kontener czyta je przy każdym starcie, więc po zmianie wystarczy
+  `docker compose up -d redis` i restart aplikacji.
+- `CLAMAV_*`, `REDIS_PORT`, `S3_PORT`, `S3_ENDPOINT_URL`, `S3_BUCKET`: wartości z `.env.example` pasują
   do kontenerów z `docker-compose.yml`. Bucket `S3_BUCKET` API tworzy samo przy starcie.
 - `RATE_LIMIT_SECRET`: losowy klucz, którym limiter hashuje adresy IP w Redisie.
   Wygeneruj go poleceniem z komentarza w `.env.example`. Nie ma wartości domyślnej,
   więc bez niego aplikacja ani testy nie wystartują.
-- `JWT_SECRET`: losowy klucz podpisujący tokeny logowania, wygenerowany tak samo.
+- `JWT_SECRET`: losowy klucz podpisujący tokeny logowania, wygenerowany tak samo. Oba klucze muszą mieć
+  co najmniej 32 znaki.
   Też nie ma wartości domyślnej. Jego zmiana wylogowuje wszystkich użytkowników.
 - `S3_ACCESS_KEY`, `S3_SECRET_KEY`: klucze dostępu do SeaweedFS, wygenerowane tak samo.
   Bez wartości domyślnej, więc bez nich nie wystartuje aplikacja, testy ani kontener `seaweedfs`.
   Kontener czyta je przy każdym starcie, więc po zmianie wystarczy `docker compose up -d seaweedfs`.
+- `API_DOCS=true`: włącza Swaggera pod `/docs`. Na produkcji usuń tę linię.
 - `MAIL_*`, `FRONTEND_URL`: domyślne wartości pasują do Mailpita. `FRONTEND_URL` to adres frontendu,
-  do którego prowadzą linki w mailach (`<FRONTEND_URL>/reset-password#token=...`).
+  do którego prowadzą linki w mailach (`<FRONTEND_URL>/reset-password#token=...`). Tylko strona spod tego
+  adresu może wywoływać API z przeglądarki (CORS).
   Na produkcji ustaw serwer SMTP dostawcy, `MAIL_SECURITY=starttls` (port 587) albo `tls` (465),
   `MAIL_USERNAME`, `MAIL_PASSWORD` i `MAIL_FROM` z własnej domeny. Mailpit niczego nie dostarcza.
 
@@ -85,11 +96,20 @@ docker compose up -d
 ```
 
 Tabele są tworzone automatycznie przy starcie API, ale nowe kolumny w istniejących tabelach już nie.
-Jeśli Twoja baza powstała przed dodaniem dopasowania do aplikacji, uruchom raz ten skrypt
-(przy działającym kontenerze `db`, przed startem API; bez tego nie zadziałają aplikacje na oferty):
+Jeśli Twoja baza powstała przed zmianą rejestracji (mail „masz już konto”), uruchom raz ten skrypt
+(przy działającym kontenerze `db`; bez tego rejestracja na zajęty adres zwraca `500`):
 
 ```powershell
-Get-Content docs\migracje\003_dopasowanie_aplikacji.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
+Get-Content docs\migracje\004_mail_o_istniejacym_koncie.sql | docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB'
+```
+
+Starsze skrypty (001–003) są tylko w historii gita, przed commitem `bc86ea0`.
+
+Rolę aplikacji zakłada kontener bazy, ale tylko przy pierwszym starcie z pustym wolumenem. Jeśli baza już
+istniała, a nie używasz `start.py`, zrób to raz sam (danych nie zmienia, można powtarzać):
+
+```powershell
+docker compose exec db sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -f /docker-entrypoint-initdb.d/app_role.sql'
 ```
 
 Razem z API działa pętla outboxa (`app/workers/outbox_worker.py`), osobnego procesu nie trzeba.
@@ -111,13 +131,15 @@ Sygnatury zostają w wolumenie `clamav_data`, więc kolejne starty są szybkie.
 
 | Adres                               | Co                                                    |
 |-------------------------------------|-------------------------------------------------------|
-| http://127.0.0.1:8000/docs          | Swagger, dokumentacja i ręczne wywoływanie endpointów |
+| http://127.0.0.1:8000/docs          | Swagger, gdy `API_DOCS=true` w `.env`                 |
 | http://127.0.0.1:8000/api/health    | Stan bazy, ClamAV, Redisa i SeaweedFS                 |
 | http://localhost:8025               | Mailpit, podgląd wysłanych maili                      |
 | `localhost:5433`                    | PostgreSQL (dane logowania z `.env`)                  |
 | `localhost:3310`                    | clamd (ClamAV) po TCP                                 |
 | `localhost:6380`                    | Redis (liczniki limitera żądań, bany IP)              |
 | `localhost:8333`                    | SeaweedFS, API S3 (klucze `S3_*` z `.env`)            |
+
+Kontenery są dostępne tylko z tego komputera (porty na `127.0.0.1`).
 
 ### Reset hasła bez frontendu
 
@@ -161,6 +183,12 @@ Istniejącego konta skrypt nie zmienia w admina.
 { "status": "ok", "checks": { "database": "ok", "clamav": "ok", "redis": "ok", "storage": "ok" } }
 ```
 
+### Na produkcji
+
+- Przed API postaw nginx według `docker/nginx.example.conf` (HTTPS, limit rozmiaru, nagłówki, prawdziwe IP klienta).
+- Uvicorn uruchom z `--proxy-headers --forwarded-allow-ips=<adres nginxa>`, a jego portu nie wystawiaj na zewnątrz.
+- Usuń z `.env` linie `API_DOCS` i `DEBUG`, a w `FRONTEND_URL` podaj prawdziwy adres frontendu.
+
 ## 5. Testy
 
 ```powershell
@@ -183,7 +211,7 @@ Istniejącego konta skrypt nie zmienia w admina.
 - `tests/test_mail.py` testuje klienta poczty na małym serwerze SMTP uruchamianym w teście (bez Mailpita).
 - Żaden test nie łączy się z bazą, prawdziwym ClamAV, Redisem ani SeaweedFS. Zielone testy nie sprawdzają
   więc połączenia z kontenerami. To sprawdzisz przez `/api/health` przy działającym API.
-- Testy importują konfigurację, więc `DATABASE_URL`, `RATE_LIMIT_SECRET`, `JWT_SECRET`, `S3_ACCESS_KEY` i `S3_SECRET_KEY` muszą być ustawione (w `.env` albo
+- Testy importują konfigurację, więc `DATABASE_URL`, `REDIS_URL`, `AI_API_KEY`, `RATE_LIMIT_SECRET`, `JWT_SECRET`, `S3_ACCESS_KEY` i `S3_SECRET_KEY` muszą być ustawione (w `.env` albo
   w zmiennej środowiskowej), choć baza nie musi działać.
 
 ## 6. Zatrzymanie
@@ -202,12 +230,17 @@ docker compose down -v     # usuwa też wolumeny: baza i pliki w SeaweedFS od ze
 |-------|-------------------------|
 | `failed to connect to the docker API` | Uruchom Docker Desktop i poczekaj, aż wystartuje silnik. |
 | `ValidationError` z `database_url` przy starcie | Brak `DATABASE_URL` w `.env`. |
-| `column applications.match_details does not exist` albo błąd ograniczenia `outbox_kind` przy aplikowaniu | Baza sprzed dodania dopasowania do aplikacji. Uruchom skrypt z `docs/migracje` (zob. punkt 3). |
+| `column applications.match_details does not exist` albo błąd ograniczenia `outbox_kind` przy aplikowaniu | Baza sprzed dodania dopasowania do aplikacji. Skrypt `003` jest w historii gita (zob. punkt 3). |
+| Rejestracja na zajęty adres zwraca `500`, w logach błąd `outbox_kind` | Uruchom `docs/migracje/004_mail_o_istniejacym_koncie.sql` (zob. punkt 3). |
+| Przeglądarka blokuje żądania frontendu (błąd CORS) | `FRONTEND_URL` w `.env` jest inny niż adres, pod którym działa frontend (liczy się też port). |
+| `/docs` zwraca 404 | Brak `API_DOCS=true` w `.env`. |
+| `/api/health` pokazuje `error` | Opis błędu jest w logach API. |
+| CV i oferty zwracają `503`, a w logach jest `AI service rejected the API key` | `AI_API_KEY` w `.env` backendu i modułu AI są różne. |
 | `Email address is not verified!` (403) | Przed dodaniem CV albo oferty trzeba potwierdzić e-mail (zob. punkt 4). |
 | Mail z resetem nie przychodzi | Kontener `mailpit` nie działa albo `MAIL_*` są złe: zobacz `last_error` w tabeli `outbox` i logi API. Dla nieistniejącego konta mail celowo nie wychodzi, a odpowiedź jest taka sama. |
 | Błąd połączenia z bazą przy starcie API | Kontener `db` nie działa (`docker compose ps`) albo `DATABASE_URL` ma zły port, hasło lub nazwę bazy. |
-| `password authentication failed` | Hasło w `.env` zmieniono po pierwszym starcie bazy. Przywróć stare albo `docker compose down -v` (usuwa dane). |
-| `/api/health` pokazuje błąd `redis` | Kontener `redis` nie działa (`docker compose ps`) albo `REDIS_URL` ma zły port. Aplikacja działa dalej, ale **bez limitów żądań**, a każde chronione żądanie czeka około 1 s na timeout. |
+| `password authentication failed` albo `role … does not exist` | Baza nie ma jeszcze roli `APP_DB_USER` albo ma ona inne hasło niż w `.env`. Uruchom `start.py` albo `app_role.sql` ręcznie (zob. punkt 3). |
+| `/api/health` pokazuje błąd `redis` | Kontener `redis` nie działa (`docker compose ps`) albo `REDIS_URL` ma zły port lub hasło. Aplikacja działa dalej, ale limity liczy w pamięci, bez banów, a każde chronione żądanie czeka około 1 s na timeout. |
 | `/api/health` pokazuje błąd `clamav` | ClamAV jeszcze pobiera sygnatury (poczekaj na `healthy`) albo kontener się restartuje przez brak pamięci (`docker compose logs clamav`). |
 | `/api/health` pokazuje błąd `storage` | Kontener `seaweedfs` nie działa (`docker compose logs seaweedfs`), `S3_ENDPOINT_URL` ma zły port albo klucze `S3_*` w `.env` zmieniono bez restartu kontenera. Gdy SeaweedFS nie działał przy starcie API, bucket nie powstał: zrestartuj API. |
 | `S3_ACCESS_KEY is not set in .env` przy `docker compose up` | Brak kluczy `S3_*` w `.env`. Wygeneruj je (zob. punkt 2). |
@@ -218,5 +251,6 @@ docker compose down -v     # usuwa też wolumeny: baza i pliki w SeaweedFS od ze
 | Objaw | Przyczyna i rozwiązanie |
 |-------|-------------------------|
 | `ValidationError` z `database_url` | Brak `.env` albo `DATABASE_URL` w nim. Wystarczy dowolny poprawny adres, baza nie musi działać. |
-| `ValidationError` z `rate_limit_secret`, `jwt_secret`, `s3_access_key` lub `s3_secret_key` | Brak `RATE_LIMIT_SECRET` / `JWT_SECRET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` w `.env`. Wygeneruj je (zob. punkt 2). |
+| `ValidationError` z `ai_api_key`, `rate_limit_secret` lub `jwt_secret`: `at least 32 items` | Klucz jest za krótki. Wygeneruj nowy (zob. punkt 2). |
+| `ValidationError` z `ai_api_key`, `rate_limit_secret`, `jwt_secret`, `s3_access_key` lub `s3_secret_key` | Brak `AI_API_KEY` / `RATE_LIMIT_SECRET` / `JWT_SECRET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` w `.env`. Wygeneruj je (zob. punkt 2). |
 | `test_connection_refused_raises` trwa około 2 s | Tak działa Windows przy odrzuconym połączeniu. To nie błąd. |

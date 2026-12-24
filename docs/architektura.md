@@ -39,7 +39,9 @@ jobboard_backend/
 │   ├── security/
 │   │   ├── passwords.py         # Hashowanie haseł (Argon2)
 │   │   ├── tokens.py            # Tokeny JWT: dostęp, reset hasła, potwierdzenie e-maila
-│   │   └── rate_limit.py        # Limity żądań i bany IP
+│   │   ├── rate_limit.py        # Limity na IP i na konto, bany IP
+│   │   ├── request_limit.py     # Limit rozmiaru żądania (413)
+│   │   └── headers.py           # Nagłówki bezpieczeństwa odpowiedzi
 │   ├── services/                # Logika biznesowa, wywoływana przez routery
 │   │   ├── accounts.py          # Wspólne zakładanie i usuwanie kont
 │   │   ├── candidates.py, companies.py  # Profile i usuwanie kont danej roli
@@ -59,7 +61,10 @@ jobboard_backend/
 │       ├── constants.py         # Limity, czasy życia, progi
 │       ├── cities_pl.txt        # Miasta: nazwa;województwo;ludność
 │       └── blacklist.txt        # Zakazane słowa (obecnie pusta)
-├── docs/                        # Ta dokumentacja, api.md i uruchomienie.md
+├── docker/
+│   ├── app_role.sql             # Rola aplikacji w bazie, bez uprawnień superusera
+│   └── nginx.example.conf       # Przykładowy reverse proxy na produkcję
+├── docs/                        # Ta dokumentacja, api.md, uruchomienie.md i migracje/ (ręczne skrypty SQL)
 ├── scripts/                     # start.py (kontenery i API), run_tests.py, create_admin_account.py
 ├── tests/                       # Testy bez kontenerów (usługi podmieniane na atrapy)
 ├── docker-compose.yml           # PostgreSQL, ClamAV, Redis, SeaweedFS, Mailpit
@@ -96,6 +101,8 @@ flowchart LR
 | seaweedfs | `chrislusf/seaweedfs:latest`  | 8333           | Pliki CV, API S3                            |
 | mailpit   | `axllent/mailpit:latest`      | 1025, 8025     | Atrapa poczty, tylko lokalnie               |
 
+Porty są wystawione tylko na `127.0.0.1` (zob. [sekcja 13](#13-bezpieczeństwo)).
+
 Moduł AI jest uruchamiany osobno z repozytorium `jobboard` (domyślnie oczekiwany na porcie 8001).
 
 ### Ustawienia (`app/config.py`, nadpisywane przez `.env`)
@@ -103,17 +110,19 @@ Moduł AI jest uruchamiany osobno z repozytorium `jobboard` (domyślnie oczekiwa
 | Zmienna                              | Znaczenie                                                     |
 |--------------------------------------|---------------------------------------------------------------|
 | `database_url` *                     | Połączenie z PostgreSQL (`postgresql+asyncpg://`)             |
-| `jwt_secret` *                       | Klucz podpisujący tokeny; zmiana wylogowuje wszystkich        |
-| `rate_limit_secret` *                | Klucz HMAC adresów IP w Redisie                               |
+| `jwt_secret` *                       | Klucz podpisujący tokeny, min. 32 znaki; zmiana wylogowuje wszystkich |
+| `rate_limit_secret` *                | Klucz HMAC adresów IP i e-mail w Redisie, min. 32 znaki       |
 | `s3_access_key`, `s3_secret_key` *   | Klucze magazynu plików                                        |
 | `s3_endpoint_url`, `s3_bucket`, `s3_region`, `s3_timeout` | Adres i bucket magazynu                  |
+| `ai_api_key` *                       | Klucz API wspólny z modułem AI (`X-Internal-Api-Key`)         |
 | `ai_base_url`, `ai_timeout` (120 s), `ai_connect_timeout` (5 s) | Moduł AI                           |
-| `redis_url`, `redis_timeout` (1 s)   | Redis                                                         |
+| `redis_url` *, `redis_timeout` (1 s) | Redis                                                         |
 | `clamav_host`, `clamav_port`, `clamav_timeout` | ClamAV                                              |
 | `mail_*`                             | Serwer SMTP, szyfrowanie (`none` / `starttls` / `tls`), nadawca |
-| `frontend_url`                       | Adres frontendu w linkach z maili                             |
+| `frontend_url`                       | Adres frontendu: linki w mailach i jedyny dozwolony w CORS    |
 | `blacklist_file`, `cities_file`      | Ścieżki do zasobów w `app/resources/`                         |
 | `debug`                              | Tryb debug FastAPI i logowanie zapytań SQL                    |
+| `api_docs`                           | Swagger (`/docs`, `/redoc`, `/openapi.json`), domyślnie wyłączony |
 
 \* bez wartości domyślnej, aplikacja bez nich nie wystartuje.
 
@@ -167,7 +176,11 @@ Wszystkie to JWT (HS256, `jwt_secret`). Przeznaczenie jest w polu `aud`, więc l
 
 - Logowanie: ten sam błąd dla złego e-maila i hasła, a dla nieistniejącego konta i tak liczony jest hash, żeby czas odpowiedzi był podobny.
 - `forgot-password`: zawsze ta sama odpowiedź.
-- Rejestracja zdradza zajęty adres (`409`), ogranicza to limit 10 / godzinę.
+- Rejestracja: zawsze `202` i ten sam komunikat. Gdy adres jest zajęty, konto nie powstaje, a właściciel dostaje mail „masz już konto”. Hasło jest hashowane w obu przypadkach, więc czas odpowiedzi też nie zdradza różnicy.
+- Limit logowania na konto liczy tak samo adresy bez konta.
+- Na jeden adres wychodzą najwyżej 3 takie maile na godzinę (reset i „masz już konto” razem). Nadmiarowe są po cichu pomijane.
+
+Zostaje jedna droga: zarejestrować cudzy adres i spróbować się zalogować tym hasłem. Udane logowanie oznacza, że adres był wolny (zob. `to_implement.txt`).
 
 ### Maile z linkami
 
@@ -322,6 +335,7 @@ flowchart LR
 | `candidate` | usuwa wszystkie CV usuniętego kandydata z modułu AI i prefiks `cvs/{user_id}/` z magazynu |
 | `password_reset_email` | wysyła link do resetu hasła |
 | `email_verification` | wysyła link potwierdzający, jeśli adres nie jest jeszcze potwierdzony |
+| `account_exists_email` | informuje właściciela konta, że ktoś próbował zarejestrować jego adres |
 | `application_match` | pobiera wynik dopasowania CV do oferty i zapisuje go w aplikacji; gdy CV nie ma skilli, rezygnuje |
 
 Wpis nie mówi, co się zmieniło. Worker czyta aktualny stan, więc kolejność i powtórzenia nie szkodzą. Wyjątkiem są maile, które po awarii mogą przyjść dwa razy.
@@ -350,6 +364,8 @@ Wpis nie mówi, co się zmieniło. Worker czyta aktualny stan, więc kolejność
 ---
 
 ## 8. Integracja z modułem AI (`app/clients/ai_module.py`)
+
+Każde żądanie ma nagłówek `X-Internal-Api-Key` z kluczem `AI_API_KEY`, takim samym w obu projektach. Odrzucony klucz (`401`) backend traktuje jak niedostępny moduł AI.
 
 Identyfikatory nadaje backend i są wspólne dla obu systemów:
 
@@ -387,18 +403,22 @@ Stałe, które muszą się zgadzać w obu repozytoriach:
 - Stałe okno na adres IP, liczniki w Redisie (`INCR` + `EXPIRE NX`). Wartości limitów: [`api.md`](api.md#limity-żądań).
 - 3 odrzucenia w ciągu 24 h (łącznie ze wszystkich limitów) dają bana na całe API na 20 minut.
 - Adres IP jest w kluczach jako HMAC, więc Redis nie zawiera adresów jawnym tekstem.
-- **Gdy Redis nie działa, żądania przechodzą bez limitów.** Dodawanie CV i ofert zwraca wtedy `503`, bo szkice też są w Redisie.
+- **Limit logowania na konto** (`AccountLimiter`): 10 prób na 15 minut na adres e-mail, ze wszystkich IP razem, więc zmiana IP nie pomaga w zgadywaniu hasła. Udane logowanie zeruje licznik. Nie daje bana. Koszt: ktoś obcy może celowo zablokować komuś logowanie na 15 minut (zalogowani działają dalej).
+- **Limit maili na adres**: 3 na godzinę, wspólny dla `forgot-password` i ponownej rejestracji.
+- **Gdy Redis nie działa, liczniki są w pamięci procesu.** Każdy proces liczy wtedy osobno i od zera, a bany nie działają. Dodawanie CV i ofert zwraca `503`, bo szkice też są w Redisie.
 
 | Klucz w Redisie | Zawartość | TTL |
 |---|---|---|
 | `ratelimit:{scope}:{hmac_ip}` | licznik żądań | długość okna |
+| `ratelimit:login_account:{hmac_email}` | próby logowania na konto | 15 min |
+| `ratelimit:account_mail:{hmac_email}` | maile wysłane na adres | 1 h |
 | `ratelimit:violations:{hmac_ip}` | licznik odrzuceń | 24 h |
 | `ban:{hmac_ip}` | ban | 20 min |
 | `cv_upload:{file_uuid}` | szkic CV (właściciel, nazwa, ścieżka pliku, zgoda) | 1 h |
 | `offer_upload:{offer_uuid}` | szkic oferty (firma, dane oferty) | 1 h |
 | `constants:ai` | stałe z modułu AI | 1 h |
 
-Za reverse proxy uvicorn musi dostać `--proxy-headers --forwarded-allow-ips=<adres proxy>`. Inaczej wszyscy użytkownicy dzielą jeden limit i jednego bana.
+Za reverse proxy uvicorn musi dostać `--proxy-headers --forwarded-allow-ips=<adres proxy>`. Inaczej wszyscy użytkownicy dzielą jeden limit i jednego bana. Przykład: `docker/nginx.example.conf`.
 
 ---
 
@@ -494,7 +514,32 @@ Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
 
 ---
 
-## 13. Znane problemy i uwagi
+## 13. Bezpieczeństwo
+
+Logowanie, tokeny i ukrywanie istnienia kont opisuje sekcja 4, limity i bany sekcja 9, sprawdzanie plików sekcja 10. Pozostałe zabezpieczenia:
+
+| Zagrożenie | Rozwiązanie | Gdzie |
+|---|---|---|
+| Dostęp do bazy, Redisa, ClamAV i magazynu z sieci | porty wystawione tylko na `127.0.0.1` | `docker-compose.yml` |
+| Dostęp do modułu AI z pominięciem backendu | moduł AI słucha tylko na `127.0.0.1` i wymaga klucza `X-Internal-Api-Key` | repozytorium `jobboard` |
+| Skutki przejęcia aplikacji | aplikacja łączy się z bazą na roli bez uprawnień superusera; kontener bazy dostaje tylko swoje zmienne, a nie całe `.env` | `docker/app_role.sql`, `docker-compose.yml` |
+| Zapełnienie pamięci dużym żądaniem | limit 6 MB (`MAX_REQUEST_BYTES`), 413; ten sam limit w nginxie | `app/security/request_limit.py` |
+| Zgadnięcie sekretu | `jwt_secret`, `rate_limit_secret` i `ai_api_key` mają min. 32 znaki, inaczej aplikacja nie startuje | `app/config.py` |
+| Obca strona czyta odpowiedzi API w przeglądarce | CORS tylko dla `FRONTEND_URL` | `app/main.py` |
+| Zgadywanie typu treści, ramki, połączenie bez HTTPS | `nosniff`, `X-Frame-Options`, `Referrer-Policy`, HSTS | `app/security/headers.py` |
+| Szczegóły usług w odpowiedziach | `/api/health` zwraca samo `error`, opis jest w logach; Swagger tylko przy `API_DOCS=true` | `app/api/routes/health.py` |
+
+**Rozmiar żądania.** FastAPI wczytuje całe body, zanim sprawdzi token, dlatego limit jest w middleware ASGI, przed aplikacją. Za duży `Content-Length` jest odrzucany od razu, a przy wysyłce bez niego (chunked) odbieranie kończy się po przekroczeniu limitu.
+
+**Rola w bazie.** `docker/app_role.sql` zakłada rolę `APP_DB_USER` i przepisuje na nią istniejące tabele. Nie zmienia danych i można go uruchamiać wielokrotnie; robi to `scripts/start.py`. Superuser (`POSTGRES_USER`) służy tylko do tego skryptu i ręcznych migracji.
+
+**CORS.** Token idzie w nagłówku `Authorization`, a nie w ciasteczku, więc `allow_credentials` jest wyłączone. Frontend pod innym adresem niż `FRONTEND_URL` nie odczyta odpowiedzi API.
+
+**Produkcja.** Przed API stoi nginx (`docker/nginx.example.conf`): HTTPS, ten sam limit rozmiaru, te same nagłówki także dla własnych odpowiedzi i prawdziwe IP klienta dla limitów. `API_DOCS` i `DEBUG` muszą być wyłączone.
+
+---
+
+## 14. Znane problemy i uwagi
 
 **Brakujące funkcje**
 - **Aplikacje:** kandydat nie może wycofać aplikacji i nie dostaje maila o zmianie statusu.
@@ -503,24 +548,24 @@ Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
 - **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma endpointów dla admina ani sposobu na zablokowanie konta przez API. Konto admina zakłada się tylko na serwerze: `scripts/create_admin_account.py`.
 
 **Bezpieczeństwo i wdrożenie**
-- **Moduł AI nie sprawdza, kto go wywołuje.** Musi być niedostępny z zewnątrz, inaczej można czytać i usuwać cudze CV i oferty.
+- **Moduł AI ufa backendowi.** Wymaga wspólnego klucza, ale nie sprawdza, do kogo należy CV lub oferta. Musi być niedostępny z zewnątrz.
 - **Blacklista jest pusta**, więc na razie niczego nie odrzuca. Imiona i dane firm nie przechodzą przez moderację LLM, więc nie są sprawdzane wcale.
 - **NIP** ma sprawdzaną tylko cyfrę kontrolną, nie istnienie firmy.
 - **Surowe bany:** wspólny adres IP (uczelnia, biuro) może dostać bana po trzech odrzuceniach. Ban obejmuje też `/api/health`, więc monitoring może zgłosić fałszywą awarię.
 
 **Działanie**
-- **Brak narzędzia do migracji:** tabele tworzy `create_all`, które nie zmienia istniejących tabel. Nowe kolumny i zmiany `CHECK` trzeba wprowadzić w istniejącej bazie ręcznie.
+- **Brak narzędzia do migracji:** tabele tworzy `create_all`, które nie zmienia istniejących tabel. Nowe kolumny i zmiany `CHECK` trzeba wprowadzić w istniejącej bazie ręcznie, skryptami z `docs/migracje/`.
 - **`/api/health` nie sprawdza modułu AI ani poczty.** Warto obserwować zaległe wpisy: `SELECT * FROM outbox WHERE attempts >= 10`.
 - **Zapis utracony w module AI:** jeśli przyjmie on `/save`, ale jego worker ostatecznie nie zapisze rekordu, wpis w outboxie jest ponawiany bez końca, a ofertę lub CV trzeba dodać od nowa.
 
 ---
 
-## 14. Plany (`to_implement.txt`)
+## 15. Plany (`to_implement.txt`)
 
 Pełny opis z uzasadnieniem jest w `to_implement.txt`. Najważniejsze:
 
 - Wymagany NIP weryfikowany w rejestrze REGON i zatwierdzanie kont pracodawców przez admina.
 - Refresh tokeny (wylogowanie jednego urządzenia) i token w ciasteczku httpOnly.
 - Panel administratora (`admin.py`).
-- Autoryzacja między backendem a modułem AI (wspólny klucz).
 - Łagodniejsze bany, limity IPv6 po prefiksie, wyłączenie health z banów.
+- Bezpieczeństwo: RLS w bazie, przypięte i skanowane zależności, logowanie dopiero po potwierdzeniu e-maila.

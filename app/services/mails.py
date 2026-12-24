@@ -59,3 +59,22 @@ def email_verification_mail(user: UserEntity) -> dict[str, str]:
             "Jeśli to nie Ty, zignoruj tę wiadomość i nie klikaj w link."
         ),
     )
+
+
+def account_exists_mail(user: UserEntity) -> dict[str, str]:
+    """Mail do właściciela konta, gdy ktoś próbuje zarejestrować jego adres jeszcze raz."""
+    link = settings.frontend_url.rstrip("/")
+    intro = "Ktoś próbował założyć konto w JobBoard na ten adres, ale masz już u nas konto."
+    notes = (
+        "Jeśli to Ty, zaloguj się dotychczasowym hasłem albo ustaw nowe przez "
+        "„Nie pamiętam hasła”. Jeśli to nie Ty, zignoruj tę wiadomość. Nic się nie zmieniło."
+    )
+    return {
+        "to": user.email,
+        "subject": "Masz już konto w JobBoard",
+        "text": f"{intro}\n\n{notes}\n\nJobBoard: {link}\n",
+        "html": (
+            f"<p>{escape(intro)}</p><p>{escape(notes)}</p>"
+            f'<p><a href="{escape(link)}">Przejdź do JobBoard</a></p>'
+        ),
+    }

@@ -1,12 +1,14 @@
 """Endpointy kont kandydatów: rejestracja, usuwanie konta i profil (imię, nazwisko, miasto)."""
 
 from fastapi import APIRouter, Depends
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.validation import validate_text
 from app.database import get_db
 from app.dependencies import (
     get_blacklist_validator,
+    get_redis,
     require_role,
 )
 from app.models.domain import CandidateProfileEntity, UserEntity, UserRole
@@ -15,10 +17,9 @@ from app.models.schemas import (
     CandidateProfileUpdateRequest,
     CandidateRegisterRequest,
     DeleteAccountRequest,
-    UserResponse,
 )
 from app.security.rate_limit import delete_account_rate_limit, register_rate_limit
-from app.services.accounts import build_user, commit_new_account
+from app.services.accounts import REGISTRATION_ACCEPTED, build_user, register_account
 from app.services.candidates import delete_candidate_account, get_own_profile
 from app.validators.base import InputValidator
 
@@ -29,13 +30,14 @@ _candidate = require_role(UserRole.CANDIDATE)
 
 @router.post(
     "/register",
-    response_model=UserResponse,
+    status_code=202,
     dependencies=[Depends(register_rate_limit)],
     summary="Założenie konta kandydata",
 )
 async def register_user_account(
     body: CandidateRegisterRequest,
     db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
     blacklist_validator: InputValidator = Depends(get_blacklist_validator),
 ):
     """Zakłada konto z rolą ``candidate`` i tworzy profil kandydata.
@@ -43,23 +45,25 @@ async def register_user_account(
     Rola jest ustawiana po stronie serwera, więc tym endpointem nie da się
     założyć konta pracodawcy ani administratora.
 
+    Odpowiedź jest taka sama, gdy konto o tym adresie już istnieje (jego właściciel dostaje
+    wtedy mail), żeby nie zdradzać, które adresy mają konto.
+
     Raises:
-        HTTPException: 409, gdy konto o tym adresie e-mail już istnieje,
-            429 po przekroczeniu limitu rejestracji z jednego IP,
+        HTTPException: 429 po przekroczeniu limitu rejestracji z jednego IP,
             422 przy niepoprawnych danych albo słowie z blacklisty w imieniu lub nazwisku.
     """
     validate_text(f"{body.first_name} {body.last_name}", blacklist_validator)
 
-    user = await build_user(db, body.email, body.password, UserRole.CANDIDATE)
+    user = await build_user(body.email, body.password, UserRole.CANDIDATE)
     profile = CandidateProfileEntity(
         user=user,
         first_name=body.first_name,
         last_name=body.last_name,
     )
 
-    await commit_new_account(db, user, profile)
+    await register_account(db, redis, user, profile)
 
-    return user
+    return REGISTRATION_ACCEPTED
 
 
 @router.delete(

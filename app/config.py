@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 RESOURCES_DIR = Path(__file__).resolve().parent / "resources"
@@ -10,7 +10,10 @@ RESOURCES_DIR = Path(__file__).resolve().parent / "resources"
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # Szczegóły błędów w odpowiedziach i logowanie zapytań SQL (z danymi). Nie włączać na produkcji.
     debug: bool = False
+    # Swagger (/docs, /redoc) i /openapi.json. Domyślnie wyłączone, włączać tylko lokalnie.
+    api_docs: bool = False
 
     database_url: str
 
@@ -30,19 +33,22 @@ class Settings(BaseSettings):
     # Moduł AI (repozytorium jobboard, zob. app.clients.ai_module). Też domyślnie startuje
     # na porcie 8000, więc jeden z nich trzeba uruchomić na innym porcie.
     ai_base_url: str = "http://localhost:8001"
+    # Wspólny sekret z modułem AI, wysyłany w nagłówku X-Internal-Api-Key.
+    ai_api_key: SecretStr = Field(min_length=32)
     # Odczyt jest długi, bo przetwarzanie CV czeka na LLM.
     ai_timeout: float = 120
     ai_connect_timeout: float = 5
 
-    redis_url: str = "redis://localhost:6380/0"
+    redis_url: str
     redis_timeout: float = 1
 
     # Klucz HMAC, którym hashowane są adresy IP w kluczach limitera w Redisie.
     # Musi być taki sam we wszystkich instancjach, żeby liczyły wspólny limit.
-    rate_limit_secret: SecretStr
+    rate_limit_secret: SecretStr = Field(min_length=32)
 
     # Klucz podpisujący tokeny JWT. Jego zmiana unieważnia wszystkie wydane tokeny.
-    jwt_secret: SecretStr
+    # Krótki dałoby się odgadnąć na podstawie dowolnego tokenu i podrabiać logowanie.
+    jwt_secret: SecretStr = Field(min_length=32)
 
     # Poczta przez SMTP (zob. app.clients.mail). Domyślnie Mailpit z docker-compose.yml.
     mail_server: str = "localhost"
@@ -54,7 +60,7 @@ class Settings(BaseSettings):
     mail_from: str = "JobBoard <noreply@jobboard.local>"
     mail_timeout: float = 10
 
-    # Adres frontendu, do linków w mailach.
+    # Adres frontendu: do linków w mailach i jedyny dozwolony w CORS.
     frontend_url: str = "http://localhost:3000"
 
     # Zakazane słowa (jedno w linii), wczytywane raz przy starcie aplikacji.

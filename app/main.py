@@ -1,8 +1,10 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from app.api.routes import (
@@ -22,7 +24,10 @@ from app.clients.mail import MailClient
 from app.clients.storage import StorageError, open_storage
 from app.config import settings
 from app.database import engine, init_db
+from app.resources.constants import MAX_REQUEST_BYTES
+from app.security.headers import SecurityHeadersMiddleware
 from app.security.rate_limit import api_rate_limit, check_ip_ban
+from app.security.request_limit import RequestSizeLimitMiddleware
 from app.validators.blacklist_validator import BlacklistValidator
 from app.workers.outbox_worker import OutboxTargets, run_outbox
 
@@ -82,8 +87,25 @@ app = FastAPI(
     description="Moduł biznesowy portalu ofert pracy",
     lifespan=lifespan,
     debug=settings.debug,
+    docs_url="/docs" if settings.api_docs else None,
+    redoc_url="/redoc" if settings.api_docs else None,
+    openapi_url="/openapi.json" if settings.api_docs else None,
     # Zbanowane adresy IP (zob. app.security.rate_limit) są odrzucane na wszystkich endpointach.
     dependencies=[Depends(check_ip_ban)],
+)
+
+# Ostatni dodany jest najbardziej zewnętrzny: CORS i nagłówki dostają też odpowiedzi 413.
+app.add_middleware(RequestSizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
+app.add_middleware(SecurityHeadersMiddleware)
+_frontend = urlsplit(settings.frontend_url)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[f"{_frontend.scheme}://{_frontend.netloc}"],
+    # Bez allow_credentials: token idzie w nagłówku Authorization, a nie w ciasteczku.
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+    # Bez tego JavaScript frontendu nie odczyta tych nagłówków odpowiedzi.
+    expose_headers=["Retry-After", "Content-Disposition"],
 )
 
 # Health bez ogólnego limitu: odpytuje go monitoring, często z jednego adresu.

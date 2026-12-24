@@ -1,7 +1,7 @@
 """Zamiana błędów modułu AI na odpowiedzi HTTP, wspólna dla CV i ofert."""
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from fastapi import HTTPException
@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def ai_errors(subject: str, *, missing_is_pending: bool = False) -> Iterator[None]:
+def ai_errors(subject: str, *, missing_is_pending: bool = False) -> Generator[None]:
     """Zamienia błędy modułu AI na odpowiedzi HTTP.
 
     Odrzucenie przez moduł AI (4xx, np. 422 przy niedozwolonej treści) jest

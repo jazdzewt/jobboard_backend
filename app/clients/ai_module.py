@@ -19,7 +19,7 @@ from app.config import settings
 
 
 class AIServiceError(Exception):
-    """Moduł AI jest niedostępny albo nie odpowiedział w czasie."""
+    """Moduł AI jest niedostępny, nie odpowiedział w czasie albo odrzucił klucz API."""
 
 
 class AIServiceResponseError(AIServiceError):
@@ -39,8 +39,8 @@ class AIServiceResponseError(AIServiceError):
 class AIModuleClient:
     """Wywołania endpointów modułu AI.
 
-    Każdy błąd połączenia jest zamieniany na ``AIServiceError``, a odpowiedź
-    z błędem na ``AIServiceResponseError``, żeby reszta aplikacji nie zależała od ``httpx``.
+    Każdy błąd połączenia i odrzucony klucz API (401) jest zamieniany na ``AIServiceError``,
+    a inna odpowiedź z błędem na ``AIServiceResponseError``, żeby reszta aplikacji nie zależała od ``httpx``.
     """
 
     def __init__(self, client: httpx.AsyncClient) -> None:
@@ -56,6 +56,11 @@ class AIModuleClient:
             body = response.json()
         except ValueError:
             body = None
+
+        # Zły klucz API to błąd konfiguracji serwera. Jako AIServiceResponseError 401 trafiłoby
+        # do użytkownika i wyglądało jak wygasłe logowanie.
+        if response.status_code == 401:
+            raise AIServiceError("AI service rejected the API key, check AI_API_KEY in both .env")
 
         if response.is_error:
             detail = body.get("detail") if isinstance(body, dict) else None
@@ -482,5 +487,8 @@ async def connect_ai_module_client() -> AsyncGenerator[AIModuleClient]:
     """Otwiera klienta HTTP modułu AI na czas działania aplikacji i zamyka go przy wyjściu."""
     # Długi timeout odczytu: ``/cvs/process`` i ``/offers/process`` czekają na ekstrakcję atrybutów przez LLM.
     timeout = httpx.Timeout(settings.ai_timeout, connect=settings.ai_connect_timeout)
-    async with httpx.AsyncClient(base_url=settings.ai_base_url, timeout=timeout) as client:
+    headers = {"X-Internal-Api-Key": settings.ai_api_key.get_secret_value()}
+    async with httpx.AsyncClient(
+        base_url=settings.ai_base_url, timeout=timeout, headers=headers
+    ) as client:
         yield AIModuleClient(client)

@@ -25,6 +25,7 @@ from _docker import (
     compose_up,
     ensure_docker,
     fail,
+    setup_app_role,
     wait_for_db,
     wait_for_redis,
 )
@@ -90,6 +91,7 @@ def main() -> None:
     ensure_docker()
     compose_up()
     wait_for_db()
+    setup_app_role()
     wait_for_redis()
     wait_for_storage(settings.s3_endpoint_url)
 
@@ -107,7 +109,9 @@ def main() -> None:
     if not args.no_reload:
         command.append("--reload")
 
-    print(f"\nAPI:     http://127.0.0.1:{args.port}/docs  (stan usług: /api/health)")
+    print(
+        f"\nAPI:     http://127.0.0.1:{args.port}/api/health  (Swagger pod /docs, gdy API_DOCS=true)"
+    )
     print("Mailpit: http://localhost:8025")
     print("Ctrl+C zatrzymuje API.\n", flush=True)
 

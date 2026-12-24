@@ -16,6 +16,7 @@ from app.config import settings
 from app.dependencies import require_role
 from app.main import app
 from app.models.domain import UserEntity, UserRole
+from app.resources.constants import LOGIN_ACCOUNT_RATE_LIMIT
 from app.security.passwords import hash_password
 from app.security.rate_limit import login_rate_limit
 from app.security.tokens import TokenData, create_access_token, decode_access_token
@@ -125,13 +126,40 @@ def test_login_rehashes_outdated_password_hash(session) -> None:
 
 def test_login_rate_limit(session) -> None:
     session.scalar = AsyncMock(return_value=None)
-    for _ in range(login_rate_limit.limit):
-        assert _login().status_code == 401
+    # Różne konta, żeby nie zadziałał wcześniej limit na jedno konto.
+    for i in range(login_rate_limit.limit):
+        assert _login(email=f"jan{i}@example.com").status_code == 401
 
     response = _login()
 
     assert response.status_code == 429
     assert "Retry-After" in response.headers
+
+
+def _login_from(ip: str, email: str = EMAIL, password: str = PASSWORD):
+    body = {"email": email, "password": password}
+    return TestClient(app, client=(ip, 50000)).post("/api/auth/login", json=body)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_login_limit_per_account_covers_all_ips(session, exists) -> None:
+    """Limit działa z wielu IP, także dla adresu bez konta (nie zdradza, czy istnieje)."""
+    session.scalar = AsyncMock(return_value=_user() if exists else None)
+    for i in range(LOGIN_ACCOUNT_RATE_LIMIT):
+        assert _login_from(f"10.0.0.{i}", password="zlehaslo123").status_code == 401
+
+    response = _login_from("10.0.1.1", email=EMAIL.upper())
+
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers
+
+
+def test_successful_login_resets_account_limit(session) -> None:
+    session.scalar = AsyncMock(return_value=_user())
+    for i in range(2 * LOGIN_ACCOUNT_RATE_LIMIT):
+        password = PASSWORD if i % 5 == 4 else "zlehaslo123"
+        expected = 200 if password == PASSWORD else 401
+        assert _login_from(f"10.0.0.{i}", password=password).status_code == expected
 
 
 @pytest.mark.parametrize(

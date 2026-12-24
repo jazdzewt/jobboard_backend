@@ -4,7 +4,7 @@ DO ZROBIENIA
 Tylko rzeczy niezrobione. Opis tego, co już działa: docs/architektura.md i docs/api.md.
 
   A. Przed wdrożeniem
-     1. Autoryzacja modułu AI
+     1. Izolacja sieciowa modułu AI
      2. Reverse proxy
      3. Poczta
      4. Bany i limity żądań
@@ -22,6 +22,10 @@ Tylko rzeczy niezrobione. Opis tego, co już działa: docs/architektura.md i doc
   E. Utrzymanie
     13. Outbox i spójność z modułem AI
     14. Osierocone pliki CV sprzed outboxa
+  F. Bezpieczeństwo
+    15. Wymiana kluczy S3
+    16. Row-level security
+    17. Zależności: lockfile i skanowanie
 
 Uwaga do zmian w bazie: nie ma narzędzia do migracji, a create_all nie zmienia
 istniejących tabel. Nowe kolumny i zmiany CHECK (np. outbox_kind przy nowym rodzaju
@@ -31,18 +35,14 @@ wpisu w outboxie) trzeba wprowadzić w istniejącej bazie ręcznie.
 A. PRZED WDROŻENIEM
 ===================
 
-1. Autoryzacja modułu AI
-------------------------
-Moduł AI (repozytorium jobboard) nie sprawdza, kto go wywołuje. Każdy, kto ma do niego
-dostęp, może podać dowolne user_uuid / company_uuid i czytać, zmieniać albo usuwać cudze
-CV i oferty (także przez PUT /offers/details i /offers/period).
+1. Izolacja sieciowa modułu AI
+------------------------------
+Moduł AI (repozytorium jobboard) wpuszcza tylko żądania z kluczem AI_API_KEY (nagłówek
+X-Internal-Api-Key). Klucz nie chroni jednak jego Redisa i bazy.
 
-- Minimum: moduł AI niedostępny z zewnątrz. W docker-compose wspólna sieć wewnętrzna
-  z backendem, bez wystawiania portu na hoście (albo tylko 127.0.0.1).
-- Do tego wspólny sekret: nagłówek np. "X-Internal-Api-Key" ustawiany przez
-  app/clients/ai_module.py (AsyncClient(headers=...)) i sprawdzany w module AI
-  zależnością podpiętą pod wszystkie routery poza /health. Porównanie
-  hmac.compare_digest. Klucz w .env obu modułów (AI_API_KEY), bez wartości domyślnej.
+- Lokalnie zrobione: API, Redis i Postgres słuchają tylko na 127.0.0.1. Przy wdrożeniu
+  w kontenerach: wspólna sieć wewnętrzna z backendem, bez publikowania portów.
+- HTTPS między backendem a modułem AI, jeśli będą na różnych maszynach.
 - Rotacja klucza: moduł AI przyjmuje przez chwilę dwa klucze (stary i nowy).
 - Ewentualnie później: mTLS albo krótko żyjący JWT podpisany przez backend
   (aud="ai", sub=user_uuid), wtedy moduł AI może też sam sprawdzać właściciela.
@@ -53,10 +53,7 @@ CV i oferty (także przez PUT /offers/details i /offers/period).
 Sama konfiguracja, bez zmian w kodzie. Bez niej wszyscy użytkownicy mają wspólny limit
 i wspólnego bana (adres proxy).
 
-- nginx:
-  - proxy_set_header X-Forwarded-For $remote_addr;
-  - client_max_body_size 6m (domyślnie 1 MB, CV może mieć 5 MB)
-  - proxy_read_timeout 130s (domyślnie 60 s, na moduł AI czekamy do 120 s)
+- nginx: gotowy przykład w docker/nginx.example.conf, trzeba podmienić domenę i certyfikaty.
 - uvicorn: --proxy-headers --forwarded-allow-ips=<IP nginxa>. Domyślnie ufa tylko
   127.0.0.1, więc przy nginxie w osobnym kontenerze ta opcja jest konieczna.
 - Port 8000 niedostępny z zewnątrz, zwłaszcza przy --forwarded-allow-ips=*
@@ -84,8 +81,8 @@ Od najważniejszego:
   dodać białą listę IP w config.py.
 - IPv6: liczyć po prefiksie /64 zamiast pełnego adresu (klient zwykle dostaje całą pulę
   /64 i może zmieniać adres, omijając limit).
-- /forgot-password ma limit tylko na IP (5 / godzinę), więc z wielu adresów IP da się
-  zasypać czyjąś skrzynkę linkami.
+- Limit logowania na konto (10 / 15 min) pozwala obcej osobie celowo zablokować komuś
+  logowanie. Ewentualnie CAPTCHA po kilku próbach zamiast twardej blokady.
 
 Może poczekać:
 - Odbanowanie przez admina: endpoint w admin.py (pliku jeszcze nie ma), przyjmuje IP,
@@ -206,6 +203,9 @@ wygaśnięcia (POST /api/auth/logout-all unieważnia wszystkie naraz).
 
 11. Konta: drobniejsze sprawy
 -----------------------------
+- Rejestracja nie zdradza już, że adres ma konto, ale można zarejestrować cudzy adres
+  i spróbować się zalogować: udane logowanie oznacza, że był wolny. Rozwiązanie: logowanie
+  dopiero po potwierdzeniu e-maila (zmienia działanie frontendu).
 - Konta nigdy niepotwierdzone zostają w bazie i zajmują e-mail (właściciel adresu może
   przejąć konto resetem hasła). Ewentualnie usuwać je po np. 30 dniach.
 - Usunięcie konta pracodawcy kasuje też aplikacje kandydatów na jego oferty. Rozważyć
@@ -249,3 +249,32 @@ E. UTRZYMANIE
   z czego odtworzyć rekordu; trzeba dodać ofertę/CV od nowa.
 - Edycja samych pól z bazy (np. widełek) wymaga działającego modułu AI, bo odpowiedź
   PATCH zawiera atrybuty, które są tylko tam.
+
+
+F. BEZPIECZEŃSTWO
+=================
+
+15. Wymiana kluczy S3
+---------------------
+S3_ACCESS_KEY i S3_SECRET_KEY pokazały się w oknie sesji Claude Code podczas zmian
+w konfiguracji. Wygenerować nowe w .env, potem docker compose up -d seaweedfs i restart API.
+Pliki zostają, zmieniają się tylko klucze.
+
+
+16. Row-level security
+----------------------
+Druga linia obrony na wypadek zapytania, w którym ktoś zapomni o filtrze na właściciela.
+Teraz właściciela sprawdza tylko kod aplikacji.
+
+- Rola aplikacji nie jest już superuserem, ale jest właścicielem tabel, a właściciela RLS
+  domyślnie nie dotyczy: potrzebne ALTER TABLE ... FORCE ROW LEVEL SECURITY.
+- Id zalogowanego użytkownika trzeba ustawiać w każdej transakcji
+  (set_config('app.user_id', ..., true)).
+- Osobne reguły dla logowania, rejestracji, publicznego wyszukiwania i outboxa, które
+  działają bez zalogowanego użytkownika.
+
+
+17. Zależności: lockfile i skanowanie
+-------------------------------------
+- Przypiąć dokładne wersje razem z zależnościami pośrednimi (pip-compile albo uv).
+- Skan znanych podatności w CI (pip-audit). Jednorazowy skan nic nie znalazł.

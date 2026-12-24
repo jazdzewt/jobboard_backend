@@ -8,11 +8,13 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
+from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.domain import OutboxKind, UserEntity
 from app.security.passwords import hash_password
+from app.security.rate_limit import account_mail_limit
 from app.security.tokens import decode_password_reset_token
 from app.services.accounts import ensure_password
 from app.services.outbox import enqueue
@@ -77,12 +79,15 @@ async def change_password(
     return new_version
 
 
-async def request_password_reset(db: AsyncSession, email: str) -> None:
+async def request_password_reset(db: AsyncSession, redis: Redis, email: str) -> None:
     """Zleca wysłanie linku do resetu, jeśli konto istnieje i nie jest zablokowane.
 
     Mail wysyła w tle outbox i to on tworzy token, więc link nie jest nigdzie zapisany,
-    a przy awarii poczty wysyłka jest ponawiana. O braku konta nie informuje.
+    a przy awarii poczty wysyłka jest ponawiana. O braku konta i o
+    przekroczonym limicie maili na adres nie informuje.
     """
+    if not await account_mail_limit.allow(redis, email):
+        return
     user = await db.scalar(select(UserEntity).where(UserEntity.email == email.strip().lower()))
     if user is None or user.is_blocked:
         return

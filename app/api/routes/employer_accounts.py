@@ -1,25 +1,25 @@
 """Endpointy kont pracodawców: rejestracja, usuwanie konta i profil firmy (dane, opis, logo)."""
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.validation import ensure_no_virus, read_logo, validate_text
 from app.database import get_db
-from app.dependencies import get_blacklist_validator, require_role
+from app.dependencies import get_blacklist_validator, get_redis, require_role
 from app.models.domain import CompanyEntity, UserEntity, UserRole
 from app.models.schemas import (
     CompanyResponse,
     CompanyUpdateRequest,
     DeleteAccountRequest,
     EmployerRegisterRequest,
-    UserResponse,
 )
 from app.security.rate_limit import (
     delete_account_rate_limit,
     register_rate_limit,
     upload_rate_limit,
 )
-from app.services.accounts import build_user, commit_new_account
+from app.services.accounts import REGISTRATION_ACCEPTED, build_user, register_account
 from app.services.companies import delete_employer_account as delete_employer
 from app.services.companies import get_own_company
 from app.validators.base import InputValidator
@@ -31,26 +31,29 @@ _employer = require_role(UserRole.EMPLOYER)
 
 @router.post(
     "/register",
-    response_model=UserResponse,
+    status_code=202,
     dependencies=[Depends(register_rate_limit)],
     summary="Założenie konta pracodawcy",
 )
 async def register_employer_account(
     body: EmployerRegisterRequest,
     db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
     blacklist_validator: InputValidator = Depends(get_blacklist_validator),
 ):
     """Zakłada konto z rolą ``employer`` razem z firmą, w jednej transakcji.
 
+    Odpowiedź jest taka sama, gdy konto o tym adresie już istnieje (jego właściciel dostaje
+    wtedy mail), żeby nie zdradzać, które adresy mają konto.
+
     Raises:
-        HTTPException: 409, gdy konto o tym adresie e-mail już istnieje,
-            429 po przekroczeniu limitu rejestracji z jednego IP,
+        HTTPException: 429 po przekroczeniu limitu rejestracji z jednego IP,
             422 przy niepoprawnych danych (np. błędny NIP) albo słowie z blacklisty
             w nazwie firmy.
     """
     validate_text(body.company_name, blacklist_validator)
 
-    user = await build_user(db, body.email, body.password, UserRole.EMPLOYER)
+    user = await build_user(body.email, body.password, UserRole.EMPLOYER)
     company = CompanyEntity(
         owner=user,
         name=body.company_name,
@@ -58,9 +61,9 @@ async def register_employer_account(
         nip=body.nip,
     )
 
-    await commit_new_account(db, user, company)
+    await register_account(db, redis, user, company)
 
-    return user
+    return REGISTRATION_ACCEPTED
 
 
 @router.delete(

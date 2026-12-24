@@ -42,7 +42,11 @@ from app.resources.constants import (
 )
 from app.services.cvs import cv_storage_path, cv_storage_prefix
 from app.services.employer_offers import offer_details
-from app.services.mails import email_verification_mail, password_reset_mail
+from app.services.mails import (
+    account_exists_mail,
+    email_verification_mail,
+    password_reset_mail,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +212,7 @@ async def _send_mail(
         await targets.mail.send(**message)
 
 
-# W obu mailach token powstaje dopiero przy wysyłce, więc nie leży nigdzie w bazie.
+# W mailach z linkiem token powstaje dopiero przy wysyłce, więc nie leży nigdzie w bazie.
 
 
 async def _send_password_reset(
@@ -231,6 +235,16 @@ async def _send_email_verification(
         await _send_mail(targets, entry, email_verification_mail(user), max_age)
 
 
+async def _send_account_exists(
+    db: AsyncSession, targets: OutboxTargets, entry: OutboxEntity
+) -> None:
+    """Informuje właściciela konta o próbie ponownej rejestracji jego adresu."""
+    user = await db.get(UserEntity, entry.entity_id)
+    if user is not None and not user.is_blocked:
+        max_age = timedelta(hours=EMAIL_VERIFICATION_TOKEN_HOURS)
+        await _send_mail(targets, entry, account_exists_mail(user), max_age)
+
+
 _HANDLERS: dict[
     OutboxKind, Callable[[AsyncSession, OutboxTargets, OutboxEntity], Awaitable[None]]
 ] = {
@@ -241,9 +255,14 @@ _HANDLERS: dict[
     OutboxKind.CANDIDATE: _sync_candidate,
     OutboxKind.PASSWORD_RESET_EMAIL: _send_password_reset,
     OutboxKind.EMAIL_VERIFICATION: _send_email_verification,
+    OutboxKind.ACCOUNT_EXISTS_EMAIL: _send_account_exists,
     OutboxKind.APPLICATION_MATCH: _score_application,
 }
-_MAIL_KINDS = (OutboxKind.PASSWORD_RESET_EMAIL, OutboxKind.EMAIL_VERIFICATION)
+_MAIL_KINDS = (
+    OutboxKind.PASSWORD_RESET_EMAIL,
+    OutboxKind.EMAIL_VERIFICATION,
+    OutboxKind.ACCOUNT_EXISTS_EMAIL,
+)
 
 
 def _schedule_retry(entry: OutboxEntity, error: Exception) -> None:

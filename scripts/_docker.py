@@ -64,6 +64,23 @@ def wait_for_db() -> None:
     _wait_for("PostgreSQL", DB_CONTAINER, "pg_isready", "-h", "localhost")
 
 
+def setup_app_role(database: str | None = None) -> None:
+    """Zakłada lub aktualizuje rolę aplikacji (``APP_DB_*``) w działającym kontenerze bazy.
+
+    Potrzebne w bazach sprzed wprowadzenia roli i po zmianie ``APP_DB_PASSWORD``.
+    Zmienne czyta z kontenera, więc hasło nie pojawia się na liście procesów.
+
+    Args:
+        database: Nazwa bazy; domyślnie ``POSTGRES_DB``.
+    """
+    script = "/docker-entrypoint-initdb.d/app_role.sql"
+    command = f'psql -q -U "$POSTGRES_USER" -d "${{1:-$POSTGRES_DB}}" -f {script}'
+    result = docker("exec", DB_CONTAINER, "sh", "-c", command, "sh", database or "")
+    if result.returncode != 0:
+        fail(f"nie udało się ustawić roli aplikacji w bazie: {result.stderr.strip()}")
+    print("Rola aplikacji w bazie gotowa")
+
+
 def wait_for_redis() -> None:
     """Czeka, aż Redis odpowiada na ``PING``."""
     _wait_for("Redis", REDIS_CONTAINER, "redis-cli", "ping")

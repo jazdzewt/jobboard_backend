@@ -57,9 +57,9 @@ def test_registration_queues_verification_mail_in_same_transaction(session, url,
 
     response = client.post(url, json=body)
 
-    assert response.status_code == 200
-    assert response.json()["email_verified_at"] is None
+    assert response.status_code == 202
     user = session.add_all.call_args.args[0][0]
+    assert user.email_verified_at is None
     assert user.id is not None
     assert queued(session) == [(OutboxKind.EMAIL_VERIFICATION, user.id, user.id, False)]
     session.commit.assert_awaited_once()

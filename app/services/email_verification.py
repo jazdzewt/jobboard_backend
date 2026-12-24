@@ -1,6 +1,6 @@
 """Potwierdzanie adresu e-mail linkiem z maila.
 
-Pierwszy mail zleca rejestracja (``app.services.accounts.commit_new_account``). Czego
+Pierwszy mail zleca rejestracja (``app.services.accounts.save_account``). Czego
 nie może niepotwierdzony użytkownik, określa ``require_role(..., verified_email=True)``.
 """
 

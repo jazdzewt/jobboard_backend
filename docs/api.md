@@ -1,6 +1,6 @@
 # JobBoard backend – dokumentacja API
 
-Opis wszystkich endpointów: co przyjmują, co zwracają i jakie błędy zgłaszają. Przepływy danych (CV, oferty, outbox, tokeny) opisuje [`architektura.md`](architektura.md). Spis endpointów generowany z kodu jest pod `/docs` (Swagger) i `/openapi.json`. Przy rozbieżności rację ma kod.
+Opis wszystkich endpointów: co przyjmują, co zwracają i jakie błędy zgłaszają. Przepływy danych (CV, oferty, outbox, tokeny) opisuje [`architektura.md`](architektura.md). Spis endpointów generowany z kodu jest pod `/docs` (Swagger) i `/openapi.json`, gdy `API_DOCS=true`. Przy rozbieżności rację ma kod.
 
 ---
 
@@ -41,6 +41,10 @@ Token jest ważny 60 minut. Nie ma refresh tokenów, po wygaśnięciu trzeba zal
 
 Właściciel danych jest zawsze brany z tokenu. Cudze CV lub oferta są traktowane jak nieistniejące (`404`).
 
+### CORS
+
+Przeglądarka odczyta odpowiedzi tylko na stronie spod adresu `FRONTEND_URL`. JavaScript ma dostęp do nagłówków `Retry-After` i `Content-Disposition`.
+
 ### Błędy wspólne
 
 W tabelach przy endpointach nie są powtarzane błędy, które wynikają z samego dostępu i limitów:
@@ -51,6 +55,7 @@ W tabelach przy endpointach nie są powtarzane błędy, które wynikają z sameg
 | 403 | `Account is blocked!` | konto jest zablokowane |
 | 403 | `Insufficient permissions!` | inna rola |
 | 403 | `Email address is not verified!` | endpoint wymaga potwierdzonego e-maila |
+| 413 | `Request body is too large!` | całe żądanie większe niż 6 MB; sprawdzane przed tokenem |
 | 422 | lista albo napis | niepoprawne dane (zob. niżej) |
 | 429 | `Too many requests, try again later!` | przekroczony limit żądań albo ban adresu IP; nagłówek `Retry-After` podaje liczbę sekund |
 
@@ -82,30 +87,32 @@ Endpointy CV i ofert wywołują moduł AI (repozytorium `jobboard`). Jego błęd
 
 | Odpowiedź modułu AI | Odpowiedź backendu |
 |---|---|
-| 4xx | ten sam kod i `detail` (np. `422` z `Wrong job category format!`) |
+| 4xx (poza 401) | ten sam kod i `detail` (np. `422` z `Wrong job category format!`) |
 | 404 dla CV lub oferty, która jest już w bazie backendu | `409`, `… is still being processed, try again in a moment!` (moduł AI zapisuje rekordy w tle) |
-| 503 albo brak połączenia | `503`, `… analysis service is unavailable, try again later!` |
+| 503, brak połączenia albo 401 (zły `AI_API_KEY`) | `503`, `… analysis service is unavailable, try again later!` |
 | inne 5xx | `502` (np. PDF, z którego nie da się wyciągnąć tekstu) |
 
 W tabelach przy endpointach skrót **502/503 (AI)** oznacza dwa ostatnie wiersze.
 
 ### Limity żądań
 
-Liczone na adres IP. Każdy endpoint poza `/api/health` podlega limitowi ogólnemu, a niektóre dodatkowo własnemu:
+Liczone na adres IP, chyba że napisano inaczej. Każdy endpoint poza `/api/health` podlega limitowi ogólnemu, a niektóre dodatkowo własnemu:
 
 | Limit | Wartość | Endpointy |
 |---|---|---|
 | ogólny | 100 / minutę | wszystkie poza `/api/health` |
 | rejestracja | 10 / godzinę | `POST /api/accounts/register`, `POST /api/employer/accounts/register` (wspólnie) |
 | logowanie | 20 / 15 min | `POST /api/auth/login` |
+| logowanie na jedno konto | 10 / 15 min **na adres e-mail**, ze wszystkich IP | `POST /api/auth/login`; udane logowanie zeruje licznik |
 | zmiana hasła | 5 / 15 min | `PUT /api/auth/password` |
 | prośba o reset hasła | 5 / godzinę | `POST /api/auth/forgot-password` |
+| maile na jeden adres | 3 / godzinę **na adres e-mail**, ze wszystkich IP | `POST /api/auth/forgot-password` i rejestracja na zajęty adres; bez `429`, nadmiarowe maile są pomijane |
 | ponowny link potwierdzający | 5 / godzinę | `POST /api/auth/resend-verification` |
 | usuwanie konta | 5 / 15 min | oba `DELETE …/delete` kont (wspólnie) |
 | wgrywanie logo | 20 / godzinę | `PUT /api/employer/accounts/company/logo` |
 | moduł AI | 60 / godzinę | `/process`, `/save` i `PATCH …/attributes/…` dla CV i ofert (wspólnie) |
 
-**Ban:** 3 odrzucenia przez limity (łącznie ze wszystkich) w ciągu 24 godzin dają bana na całe API na 20 minut, także na `/api/health`. Frontend po `429` powinien odczekać `Retry-After`, a nie ponawiać od razu.
+**Ban:** 3 odrzucenia przez limity na IP (łącznie ze wszystkich) w ciągu 24 godzin dają bana na całe API na 20 minut, także na `/api/health`. Frontend po `429` powinien odczekać `Retry-After`, a nie ponawiać od razu.
 
 ### Częściowe zmiany (`PATCH`)
 
@@ -270,11 +277,12 @@ Link z maila prowadzi na `<FRONTEND_URL>/verify-email#token=…` i jest ważny 2
 
 Wysyła w tle mail z linkiem potwierdzającym adres. Nie loguje: token trzeba pobrać przez `/api/auth/login`.
 
-**Odpowiedź `200`:** [`UserResponse`](#userresponse)
+**Odpowiedź `202`:** `"Registration accepted, check your email to continue!"`
+
+Odpowiedź jest taka sama, gdy adres jest już zajęty: konto wtedy nie powstaje, a jego właściciel dostaje mail „masz już konto”. Frontend powinien pokazać tylko prośbę o sprawdzenie poczty.
 
 | Kod | Kiedy |
 |---|---|
-| 409 | konto o tym adresie już istnieje |
 | 422 | niepoprawne dane, słowo z blacklisty |
 
 ---
@@ -365,11 +373,12 @@ Konto pracodawcy ma dokładnie jedną firmę, tworzoną przy rejestracji.
 
 Wysyła w tle mail potwierdzający adres z pola `email`.
 
-**Odpowiedź `200`:** [`UserResponse`](#userresponse)
+**Odpowiedź `202`:** `"Registration accepted, check your email to continue!"`
+
+Odpowiedź jest taka sama, gdy adres jest już zajęty: konto wtedy nie powstaje, a jego właściciel dostaje mail „masz już konto”. Frontend powinien pokazać tylko prośbę o sprawdzenie poczty.
 
 | Kod | Kiedy |
 |---|---|
-| 409 | konto o tym adresie już istnieje |
 | 422 | niepoprawne dane (np. błędny NIP), słowo z blacklisty w nazwie |
 
 ---
@@ -1398,7 +1407,7 @@ Równolegle sprawdza bazę, ClamAV, Redisa i magazyn plików, każde z limitem 5
 }
 ```
 
-Wartości `checks.*`: `"ok"`, `"timeout"` albo `"error: <opis>"`.
+Wartości `checks.*`: `"ok"`, `"timeout"` albo `"error"`. Opis błędu jest tylko w logach.
 
 ---
 

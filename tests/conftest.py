@@ -25,6 +25,7 @@ from app.models.domain import (
     UserEntity,
     UserRole,
 )
+from app.security import rate_limit
 from app.security.tokens import create_access_token
 from app.validators.blacklist_validator import BlacklistValidator
 
@@ -36,6 +37,8 @@ BLACKLISTED_WORD = "zakazane"
 async def fake_redis() -> AsyncIterator[FakeAsyncRedis]:
     """Pusta atrapa Redisa dla każdego testu, więc limity nie przechodzą między testami."""
     redis = FakeAsyncRedis()
+    # Zapasowe liczniki są w pamięci procesu, więc też trzeba je zerować.
+    rate_limit._local_counters = rate_limit._LocalCounters()
     app.dependency_overrides[get_redis] = lambda: redis
     yield redis
     app.dependency_overrides.pop(get_redis, None)
@@ -109,10 +112,10 @@ def fake_ai_module_client() -> Iterator[MagicMock]:
     app.dependency_overrides.pop(get_ai_module_client, None)
 
 
-def _fake_session(email_taken: bool) -> MagicMock:
+def _fake_session() -> MagicMock:
     """Sesja, która nic nie zapisuje; ``refresh`` uzupełnia pola nadawane przez bazę."""
     session = MagicMock()
-    session.scalar = AsyncMock(return_value=email_taken)
+    session.scalar = AsyncMock(return_value=False)
     session.commit = AsyncMock()
     session.rollback = AsyncMock()
     session.execute = AsyncMock()
@@ -138,13 +141,7 @@ def _override_db(session: MagicMock) -> Iterator[MagicMock]:
 @pytest.fixture
 def session() -> Iterator[MagicMock]:
     """Atrapa sesji, w której podany e-mail jest wolny."""
-    yield from _override_db(_fake_session(email_taken=False))
-
-
-@pytest.fixture
-def session_email_taken() -> Iterator[MagicMock]:
-    """Atrapa sesji, w której konto o podanym e-mailu już istnieje."""
-    yield from _override_db(_fake_session(email_taken=True))
+    yield from _override_db(_fake_session())
 
 
 def queued(session: MagicMock) -> list[tuple[OutboxKind, UUID, UUID, bool]]:

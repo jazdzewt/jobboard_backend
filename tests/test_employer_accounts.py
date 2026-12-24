@@ -26,10 +26,10 @@ EMPLOYER = {
 def test_register_employer_creates_account_and_company(session) -> None:
     response = client.post("/api/employer/accounts/register", json=EMPLOYER)
 
-    assert response.status_code == 200
-    assert response.json()["role"] == "employer"
+    assert response.status_code == 202
 
     user, company = session.add_all.call_args.args[0]
+    assert user.role == UserRole.EMPLOYER
     assert company.owner is user
     assert company.name == "Firma sp. z o.o."
     assert company.contact_email == "kontakt@firma.pl"
@@ -51,7 +51,7 @@ def test_register_employer_without_nip(session) -> None:
 
     response = client.post("/api/employer/accounts/register", json=payload)
 
-    assert response.status_code == 200
+    assert response.status_code == 202
     _, company = session.add_all.call_args.args[0]
     assert company.nip is None
 

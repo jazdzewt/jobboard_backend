@@ -45,5 +45,5 @@ def test_single_failure_returns_503(monkeypatch, failing: str) -> None:
     assert response.status_code == 503
     assert response.json() == {
         "status": "error",
-        "checks": dict.fromkeys(_CHECKS, "ok") | {failing: "error: connection refused"},
+        "checks": dict.fromkeys(_CHECKS, "ok") | {failing: "error"},
     }

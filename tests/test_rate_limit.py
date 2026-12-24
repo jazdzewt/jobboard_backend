@@ -12,6 +12,7 @@ from app.main import app
 from app.resources.constants import BAN_SECONDS, BAN_THRESHOLD
 from app.security.rate_limit import (
     RateLimiter,
+    _LocalCounters,
     api_rate_limit,
     ban_key,
     check_ip_ban,
@@ -123,15 +124,35 @@ async def test_keys_do_not_contain_plain_ip(fake_redis) -> None:
 
 
 @pytest.mark.asyncio
-async def test_redis_unavailable_lets_request_through() -> None:
+async def test_redis_unavailable_counts_locally() -> None:
     server = FakeServer()
     server.connected = False
     redis = FakeAsyncRedis(server=server)
-    limiter = RateLimiter(scope="test", limit=1, window_seconds=60)
+    limiter = RateLimiter(scope="test", limit=2, window_seconds=60)
 
-    for _ in range(5):
+    for _ in range(2):
         await _hit(limiter, redis)
+    assert (await _reject(limiter, redis)).status_code == 429
+    await _hit(limiter, redis, ip="2.2.2.2")
+
+    # Bana nie da się sprawdzić, więc żądanie przechodzi.
     await check_ip_ban(_request(), redis=redis)
+
+
+def test_local_counters_expire_and_have_bounded_size(monkeypatch) -> None:
+    counters = _LocalCounters()
+    now = 1000.0
+    monkeypatch.setattr("app.security.rate_limit.time.monotonic", lambda: now)
+
+    assert counters.increment("a", 60) == (1, 60)
+    assert counters.increment("a", 60) == (2, 60)
+    now += 61
+    assert counters.increment("a", 60)[0] == 1
+
+    monkeypatch.setattr(_LocalCounters, "_MAX_KEYS", 5)
+    for i in range(50):
+        counters.increment(f"key{i}", 60)
+    assert len(counters._counters) <= 5
 
 
 def test_register_endpoints_share_limit(session) -> None:

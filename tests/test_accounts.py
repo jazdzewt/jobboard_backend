@@ -9,8 +9,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.models.domain import OutboxKind, UserEntity, UserRole
-from app.resources.constants import DELETE_ACCOUNT_RATE_LIMIT
+from app.resources.constants import ACCOUNT_MAIL_RATE_LIMIT, DELETE_ACCOUNT_RATE_LIMIT
 from app.security.passwords import hash_password
+from app.services.accounts import REGISTRATION_ACCEPTED
 from tests.conftest import BLACKLISTED_WORD, bearer, make_user, queued
 
 client = TestClient(app)
@@ -26,13 +27,12 @@ CANDIDATE = {
 def test_register_candidate_creates_account_and_profile(session) -> None:
     response = client.post("/api/accounts/register", json=CANDIDATE)
 
-    assert response.status_code == 200
-    body = response.json()
-    assert set(body) == {"id", "email", "role", "email_verified_at", "created_at"}
-    assert body["email"] == "jan.kowalski@example.com"
-    assert body["role"] == "candidate"
+    assert response.status_code == 202
+    assert response.json() == REGISTRATION_ACCEPTED
 
     user, profile = session.add_all.call_args.args[0]
+    assert user.email == "jan.kowalski@example.com"
+    assert user.role == UserRole.CANDIDATE
     assert user.password_hash != CANDIDATE["password"]
     assert user.password_hash.startswith("$argon2")
     assert profile.user is user
@@ -54,24 +54,53 @@ def test_register_candidate_blacklisted_name_returns_422(session, field) -> None
 def test_register_candidate_ignores_role_from_body(session) -> None:
     response = client.post("/api/accounts/register", json={**CANDIDATE, "role": "admin"})
 
-    assert response.status_code == 200
-    assert response.json()["role"] == "candidate"
+    assert response.status_code == 202
+    assert session.add_all.call_args.args[0][0].role == UserRole.CANDIDATE
 
 
-def test_register_candidate_existing_email_returns_409(session_email_taken) -> None:
-    response = client.post("/api/accounts/register", json=CANDIDATE)
-
-    assert response.status_code == 409
-    session_email_taken.commit.assert_not_awaited()
-
-
-def test_register_race_on_unique_email_returns_409(session) -> None:
-    session.commit.side_effect = IntegrityError("INSERT", {}, Exception("duplicate key"))
+def test_register_existing_email_looks_the_same_and_notifies_owner(session) -> None:
+    owner = make_user(UserRole.CANDIDATE, "hash")
+    session.scalar.side_effect = [True, owner]
 
     response = client.post("/api/accounts/register", json=CANDIDATE)
 
-    assert response.status_code == 409
+    assert (response.status_code, response.json()) == (202, REGISTRATION_ACCEPTED)
+    session.add_all.assert_not_called()
+    assert queued(session) == [(OutboxKind.ACCOUNT_EXISTS_EMAIL, owner.id, owner.id, False)]
+    session.commit.assert_awaited_once()
+
+
+def test_register_existing_blocked_account_sends_nothing(session) -> None:
+    session.scalar.side_effect = [True, make_user(UserRole.CANDIDATE, "hash", is_blocked=True)]
+
+    assert client.post("/api/accounts/register", json=CANDIDATE).status_code == 202
+    assert queued(session) == []
+
+
+def test_register_race_on_unique_email_looks_the_same(session) -> None:
+    owner = make_user(UserRole.CANDIDATE, "hash")
+    session.scalar.side_effect = [False, owner]
+    session.commit.side_effect = [IntegrityError("INSERT", {}, Exception("duplicate key")), None]
+
+    response = client.post("/api/accounts/register", json=CANDIDATE)
+
+    assert (response.status_code, response.json()) == (202, REGISTRATION_ACCEPTED)
     session.rollback.assert_awaited_once()
+    assert queued(session)[-1] == (OutboxKind.ACCOUNT_EXISTS_EMAIL, owner.id, owner.id, False)
+
+
+def test_mails_to_one_address_are_limited_across_endpoints(session) -> None:
+    """Rejestracja i reset hasła nie mogą służyć do zasypywania cudzej skrzynki."""
+    session.scalar = AsyncMock(return_value=make_user(UserRole.CANDIDATE, "hash"))
+    responses = []
+    for _ in range(ACCOUNT_MAIL_RATE_LIMIT):
+        responses.append(client.post("/api/accounts/register", json=CANDIDATE))
+        responses.append(
+            client.post("/api/auth/forgot-password", json={"email": CANDIDATE["email"].strip()})
+        )
+
+    assert {response.status_code for response in responses} == {202}
+    assert len(queued(session)) == ACCOUNT_MAIL_RATE_LIMIT
 
 
 @pytest.mark.parametrize(

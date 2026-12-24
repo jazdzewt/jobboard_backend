@@ -95,6 +95,8 @@ ALLOWED_LOGO_CONTENT_TYPES = ("image/png", "image/jpeg", "image/webp")
 # --- CV kandydata (plik w SeaweedFS, atrybuty w module AI) ---
 
 MAX_CV_BYTES = 5 * 1024 * 1024
+# Największe żądanie do API (zob. app.security.request_limit): plik CV i zapas na resztę formularza.
+MAX_REQUEST_BYTES = MAX_CV_BYTES + 1024 * 1024
 # Tyle samo co kolumna cv_files.filename (String(255)).
 CV_FILENAME_MAX_LENGTH = 255
 # Ile czeka szkic CV między /process a /save. Tyle samo co REDIS_DRAFT_TTL w module AI,
@@ -158,6 +160,15 @@ REGISTER_RATE_WINDOW_SECONDS = 60 * 60
 # Próby logowania, udane i nieudane.
 LOGIN_RATE_LIMIT = 20
 LOGIN_RATE_WINDOW_SECONDS = 15 * 60
+
+# Próby logowania na jeden adres e-mail, ze wszystkich IP razem. Udane logowanie zeruje licznik.
+LOGIN_ACCOUNT_RATE_LIMIT = 10
+LOGIN_ACCOUNT_RATE_WINDOW_SECONDS = 15 * 60
+
+# Maile, które na podany adres może wysłać niezalogowana osoba (reset hasła, próba ponownej
+# rejestracji), ze wszystkich IP razem. Nadmiarowe są po cichu pomijane.
+ACCOUNT_MAIL_RATE_LIMIT = 3
+ACCOUNT_MAIL_RATE_WINDOW_SECONDS = 60 * 60
 
 # Zmiana hasła (potwierdzana obecnym, więc limit utrudnia jego zgadywanie).
 CHANGE_PASSWORD_RATE_LIMIT = 5

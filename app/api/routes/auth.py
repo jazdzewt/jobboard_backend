@@ -1,11 +1,12 @@
 """Logowanie, hasła, potwierdzanie e-maila i dane zalogowanego użytkownika."""
 
 from fastapi import APIRouter, Depends, HTTPException
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_redis
 from app.models.domain import UserEntity
 from app.models.schemas import (
     ForgotPasswordRequest,
@@ -20,6 +21,7 @@ from app.security.passwords import verify_and_update_password
 from app.security.rate_limit import (
     change_password_rate_limit,
     forgot_password_rate_limit,
+    login_account_limit,
     login_rate_limit,
     resend_verification_rate_limit,
 )
@@ -37,7 +39,11 @@ router = APIRouter()
     dependencies=[Depends(login_rate_limit)],
     summary="Logowanie e-mailem i hasłem",
 )
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(
+    body: LoginRequest,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+):
     """Sprawdza e-mail i hasło i zwraca token dostępu (JWT).
 
     Token wysyła się potem w nagłówku ``Authorization: Bearer <token>``.
@@ -49,9 +55,10 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     Raises:
         HTTPException: 401 przy złym e-mailu lub haśle,
             403, gdy konto jest zablokowane, 422 przy niepoprawnych danych,
-            429 po przekroczeniu limitu prób logowania z jednego IP.
+            429 po przekroczeniu limitu prób logowania z jednego IP albo na jedno konto.
     """
     email = body.email.strip().lower()
+    await login_account_limit.check(redis, email)
     user = await db.scalar(select(UserEntity).where(UserEntity.email == email))
 
     valid, new_hash = await verify_and_update_password(
@@ -65,6 +72,8 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     # Sprawdzane dopiero po haśle, żeby nie zdradzać, że konto istnieje.
     if user.is_blocked:
         raise HTTPException(403, "Account is blocked!")
+
+    await login_account_limit.reset(redis, email)
 
     if new_hash is not None:
         user.password_hash = new_hash
@@ -134,15 +143,20 @@ async def change_password(
     dependencies=[Depends(forgot_password_rate_limit)],
     summary="Prośba o link do resetu hasła",
 )
-async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def forgot_password(
+    body: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+):
     """Wysyła w tle mail z jednorazowym linkiem do ustawienia nowego hasła.
 
-    Odpowiedź jest zawsze taka sama, żeby nie zdradzać, czy konto istnieje.
+    Odpowiedź jest zawsze taka sama, żeby nie zdradzać, czy konto istnieje. Na jeden adres
+    wychodzi najwyżej ``ACCOUNT_MAIL_RATE_LIMIT`` maili na godzinę, nadmiarowe są pomijane.
 
     Raises:
         HTTPException: 422 przy niepoprawnym e-mailu, 429 po przekroczeniu limitu próśb.
     """
-    await password_service.request_password_reset(db, body.email)
+    await password_service.request_password_reset(db, redis, body.email)
     return "If the account exists, a password reset link has been sent!"
 
 
