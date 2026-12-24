@@ -60,6 +60,7 @@ jobboard_backend/
 │       ├── cities_pl.txt        # Miasta: nazwa;województwo;ludność
 │       └── blacklist.txt        # Zakazane słowa (obecnie pusta)
 ├── docs/                        # Ta dokumentacja, api.md i uruchomienie.md
+├── scripts/                     # start.py (kontenery i API), run_tests.py, create_admin_account.py
 ├── tests/                       # Testy bez kontenerów (usługi podmieniane na atrapy)
 ├── docker-compose.yml           # PostgreSQL, ClamAV, Redis, SeaweedFS, Mailpit
 ├── requirements.txt / requirements-dev.txt
@@ -499,7 +500,7 @@ Szczegóły żądań, odpowiedzi i kodów błędów: [`api.md`](api.md).
 - **Aplikacje:** kandydat nie może wycofać aplikacji i nie dostaje maila o zmianie statusu.
 - **Brak list:** kandydat nie ma endpointu z listą swoich CV, a pracodawca z listą swoich ofert. Identyfikatory są zwracane tylko przy zapisie. Nie da się też zmienić aktywnego CV ani pobrać pliku PDF.
 - **Logo firmy:** widzi je tylko właściciel, brak publicznego endpointu.
-- **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma sposobu na założenie admina ani zablokowanie konta przez API.
+- **Administrator:** rola i `users.is_blocked` istnieją, ale nie ma endpointów dla admina ani sposobu na zablokowanie konta przez API. Konto admina zakłada się tylko na serwerze: `scripts/create_admin_account.py`.
 
 **Bezpieczeństwo i wdrożenie**
 - **Moduł AI nie sprawdza, kto go wywołuje.** Musi być niedostępny z zewnątrz, inaczej można czytać i usuwać cudze CV i oferty.
@@ -520,6 +521,6 @@ Pełny opis z uzasadnieniem jest w `to_implement.txt`. Najważniejsze:
 
 - Wymagany NIP weryfikowany w rejestrze REGON i zatwierdzanie kont pracodawców przez admina.
 - Refresh tokeny (wylogowanie jednego urządzenia) i token w ciasteczku httpOnly.
-- Konto administratora i panel (`admin.py`).
+- Panel administratora (`admin.py`).
 - Autoryzacja między backendem a modułem AI (wspólny klucz).
 - Łagodniejsze bany, limity IPv6 po prefiksie, wyłączenie health z banów.

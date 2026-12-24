@@ -148,8 +148,8 @@ przez outbox. Każda zmiana hasła zwiększa users.token_version i unieważnia s
 - Wylogowanie ze wszystkich urządzeń: zrobione, POST /api/auth/logout-all (zwiększa
   users.token_version). Wylogowanie jednego urządzenia nie unieważnia tokenu: frontend
   go tylko usuwa, a skopiowany działa do wygaśnięcia. Rozwiązanie: refresh tokeny (pkt 5).
-- Zakładanie pierwszego admina: skrypt app/cli.py create-admin (hasło przez getpass);
-  kolejni admini: POST /api/admin/accounts z require_role(UserRole.ADMIN).
+- Zakładanie admina: zrobione, scripts/create_admin_account.py (hasło przez getpass).
+  Ewentualnie kolejni admini przez API: POST /api/admin/accounts z require_role(UserRole.ADMIN).
 
 
 8. Usuwanie konta: dalsze kroki
@@ -228,8 +228,8 @@ Zostało:
 -----------------------------------------------
 Cel: konto pracodawcy staje się aktywne dopiero, gdy zatwierdzi je admin.
 
-Najpierw potrzebne: konto admina (pkt 7, app/cli.py create-admin) i router admin.py
-z require_role(UserRole.ADMIN). Dziś nie ma ani jednego, ani drugiego.
+Najpierw potrzebny: router admin.py z require_role(UserRole.ADMIN). Konto admina zakłada
+już scripts/create_admin_account.py (pkt 7).
 
 - Model (companies, bo zatwierdzana jest firma): approval_status
   (pending / approved / rejected, domyślnie pending), approval_decided_at,

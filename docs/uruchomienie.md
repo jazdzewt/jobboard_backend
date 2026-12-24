@@ -70,7 +70,14 @@ Opcjonalnie hooki przed commitem (ruff, pyrefly i drobne poprawki plików):
 
 ## 3. Uruchomienie
 
-Każdy proces w osobnym oknie terminala albo po kolei w jednym:
+Wszystko naraz (kontenery i API, `Ctrl+C` zatrzymuje samo API):
+
+```powershell
+.venv\Scripts\python scripts\start.py               # opcje: --no-reload, --port 8002
+```
+
+Skrypt czeka na bazę, Redisa i SeaweedFS, a o niegotowym ClamAV i module AI tylko ostrzega.
+Modułu AI nie uruchamia. To samo ręcznie:
 
 ```powershell
 docker compose up -d
@@ -126,6 +133,18 @@ Niepotwierdzone konto może się logować, ale nie może dodać CV ani oferty (4
 2. `POST /api/auth/verify-email` z tym tokenem. Link działa 24 godziny; nowy wysyła
    `POST /api/auth/resend-verification` (po zalogowaniu).
 
+### Zakładanie konta admina
+
+Tylko z terminala na maszynie z projektem i `.env` (przy działającym kontenerze `db`), w API nie ma takiego endpointu:
+
+```powershell
+.venv\Scripts\python scripts\create_admin_account.py
+```
+
+Skrypt pyta o e-mail i hasło (wpisywane znaki nie są widoczne), pokazuje bazę, w której powstanie konto,
+i prosi o potwierdzenie. Adres jest od razu potwierdzony. Podaj prawdziwy: przychodzą na niego linki do resetu hasła.
+Istniejącego konta skrypt nie zmienia w admina.
+
 ### Logowanie w Swaggerze
 
 1. Załóż konto przez `POST /api/accounts/register` (albo `/api/employer/accounts/register`).
@@ -145,7 +164,8 @@ Niepotwierdzone konto może się logować, ale nie może dodać CV ani oferty (4
 ## 5. Testy
 
 ```powershell
-.venv\Scripts\python -m pytest
+.venv\Scripts\python scripts\run_tests.py                # wszystkie; argumenty trafiają do pytest
+.venv\Scripts\python -m pytest                           # to samo bez skryptu
 .venv\Scripts\python -m pytest tests\test_antivirus.py   # jeden plik
 .venv\Scripts\python -m pytest -k clamav                 # testy pasujące do nazwy
 ```

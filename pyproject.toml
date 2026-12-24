@@ -5,3 +5,4 @@ extend-exclude = [".venv"]
 
 [tool.pyrefly]
 project-excludes = [".venv"]
+search-path = [".", "scripts"]
