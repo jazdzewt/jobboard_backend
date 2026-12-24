@@ -1,42 +1,131 @@
 DO ZROBIENIA
 ============
 
-1. Potwierdzanie adresu e-mail (wszyscy użytkownicy)
-----------------------------------------------------
-Zrobione (app/services/email_verification.py): rejestracja zleca mail z linkiem ważnym
-24 h, POST /api/auth/verify-email potwierdza adres, POST /api/auth/resend-verification
-wysyła link ponownie (po zalogowaniu, 5 / godzinę). Reset hasła też potwierdza adres.
-Niepotwierdzony użytkownik może się logować i edytować profil, ale nie może dodać CV
-ani oferty: require_role(..., verified_email=True) w app/dependencies.py.
+Tylko rzeczy niezrobione. Opis tego, co już działa: docs/architektura.md i docs/api.md.
 
-Zostało:
-- Strona frontendu /verify-email: czyta token z adresu (po #token=) i wysyła go
-  w POST /api/auth/verify-email. Potwierdzać przyciskiem, a nie od razu po otwarciu
+  A. Przed wdrożeniem
+     1. Autoryzacja modułu AI
+     2. Reverse proxy
+     3. Poczta
+     4. Bany i limity żądań
+     5. Strony frontendu z linków w mailach
+  B. Wiarygodność pracodawców
+     6. NIP wymagany i weryfikowany w rejestrze
+     7. Zatwierdzanie kont pracodawców przez admina
+     8. Czy konto należy do firmy z NIP-u
+  C. Logowanie i konta
+     9. Refresh tokeny
+    10. Token w ciasteczku httpOnly
+    11. Konta: drobniejsze sprawy
+  D. Nowe funkcje
+    12. Zaproszenie kandydata do aplikowania
+  E. Utrzymanie
+    13. Outbox i spójność z modułem AI
+    14. Osierocone pliki CV sprzed outboxa
+
+Uwaga do zmian w bazie: nie ma narzędzia do migracji, a create_all nie zmienia
+istniejących tabel. Nowe kolumny i zmiany CHECK (np. outbox_kind przy nowym rodzaju
+wpisu w outboxie) trzeba wprowadzić w istniejącej bazie ręcznie.
+
+
+A. PRZED WDROŻENIEM
+===================
+
+1. Autoryzacja modułu AI
+------------------------
+Moduł AI (repozytorium jobboard) nie sprawdza, kto go wywołuje. Każdy, kto ma do niego
+dostęp, może podać dowolne user_uuid / company_uuid i czytać, zmieniać albo usuwać cudze
+CV i oferty (także przez PUT /offers/details i /offers/period).
+
+- Minimum: moduł AI niedostępny z zewnątrz. W docker-compose wspólna sieć wewnętrzna
+  z backendem, bez wystawiania portu na hoście (albo tylko 127.0.0.1).
+- Do tego wspólny sekret: nagłówek np. "X-Internal-Api-Key" ustawiany przez
+  app/clients/ai_module.py (AsyncClient(headers=...)) i sprawdzany w module AI
+  zależnością podpiętą pod wszystkie routery poza /health. Porównanie
+  hmac.compare_digest. Klucz w .env obu modułów (AI_API_KEY), bez wartości domyślnej.
+- Rotacja klucza: moduł AI przyjmuje przez chwilę dwa klucze (stary i nowy).
+- Ewentualnie później: mTLS albo krótko żyjący JWT podpisany przez backend
+  (aud="ai", sub=user_uuid), wtedy moduł AI może też sam sprawdzać właściciela.
+
+
+2. Reverse proxy
+----------------
+Sama konfiguracja, bez zmian w kodzie. Bez niej wszyscy użytkownicy mają wspólny limit
+i wspólnego bana (adres proxy).
+
+- nginx:
+  - proxy_set_header X-Forwarded-For $remote_addr;
+  - client_max_body_size 6m (domyślnie 1 MB, CV może mieć 5 MB)
+  - proxy_read_timeout 130s (domyślnie 60 s, na moduł AI czekamy do 120 s)
+- uvicorn: --proxy-headers --forwarded-allow-ips=<IP nginxa>. Domyślnie ufa tylko
+  127.0.0.1, więc przy nginxie w osobnym kontenerze ta opcja jest konieczna.
+- Port 8000 niedostępny z zewnątrz, zwłaszcza przy --forwarded-allow-ips=*
+  (inaczej każdy poda w nagłówku dowolne IP i ominie limity).
+- Cloudflare / load balancer przed nginxem: dodatkowo moduł real_ip w nginxie.
+- Sprawdzenie: w logach uvicorna ma być IP klienta, a nie nginxa.
+
+
+3. Poczta
+---------
+- Własna domena z SPF i DKIM, dostawca poczty w MAIL_* (Mailpit tylko lokalnie).
+
+
+4. Bany i limity żądań
+----------------------
+Kod: app/security/rate_limit.py, stałe w app/resources/constants.py.
+Od najważniejszego:
+
+- Łagodniejsze bany. Teraz 3 odrzucenia w 24 h dają bana na całe API na 20 min. Gdy
+  frontend przekroczy 100 żądań na minutę i wyśle jeszcze trzy, użytkownik od razu ma
+  bana, a na uczelni czy w biurze dostają go wszyscy z tego samego IP.
+  Propozycja: BAN_THRESHOLD 3 -> 10, VIOLATION_WINDOW_SECONDS 24 h -> 1 h.
+- /api/health podlega banom (check_ip_ban jest zależnością całej aplikacji), więc
+  monitoring może dostać 429 i zgłosić fałszywą awarię. Wyłączyć health z banów albo
+  dodać białą listę IP w config.py.
+- IPv6: liczyć po prefiksie /64 zamiast pełnego adresu (klient zwykle dostaje całą pulę
+  /64 i może zmieniać adres, omijając limit).
+- /forgot-password ma limit tylko na IP (5 / godzinę), więc z wielu adresów IP da się
+  zasypać czyjąś skrzynkę linkami.
+
+Może poczekać:
+- Odbanowanie przez admina: endpoint w admin.py (pliku jeszcze nie ma), przyjmuje IP,
+  liczy HMAC (client_id) i usuwa klucze ban:<hmac> oraz ratelimit:violations:<hmac>.
+- Gdy Redis nie działa, każde chronione żądanie czeka ~1 s (redis_timeout) na każde
+  sprawdzenie. Zapamiętać awarię i przez np. 30 s nie pytać Redisa.
+- Limity przenieść do config.py, żeby dało się je zmieniać z .env.
+
+
+5. Strony frontendu z linków w mailach
+--------------------------------------
+- /verify-email: czyta token z adresu (po #token=) i wysyła go w
+  POST /api/auth/verify-email. Potwierdzać przyciskiem, a nie od razu po otwarciu
   strony: skanery poczty otwierają linki i część z nich wykonuje też JavaScript.
-- Konta nigdy niepotwierdzone zostają w bazie i zajmują e-mail (właściciel adresu może
-  przejąć konto resetem hasła). Ewentualnie usuwać je po np. 30 dniach.
+- /reset-password: czyta token z adresu (po #token=) i wysyła go z nowym hasłem
+  w POST /api/auth/reset-password.
 
 
-2. NIP pracodawcy wymagany i weryfikowany w rejestrze
------------------------------------------------------
+B. WIARYGODNOŚĆ PRACODAWCÓW
+===========================
+Docelowo: potwierdzony e-mail (jest) + istniejący NIP z REGON (pkt 6) + ręczna akceptacja
+przez admina (pkt 7), a zgodność domeny e-maila jako podpowiedź dla admina (pkt 8).
+
+6. NIP wymagany i weryfikowany w rejestrze
+------------------------------------------
 Cel: przy rejestracji pracodawcy sprawdzić, że firma o danym NIP istnieje i działa.
+Teraz NIP jest opcjonalny i sprawdzana jest tylko cyfra kontrolna.
 
 - Schemat: nip w EmployerRegisterRequest staje się wymagany.
-- Model: companies.nip -> nullable=False, raczej unique=True
-  (jedna firma = jedno konto; brak kilku rekruterów z jednej firmy).
-  Na istniejącej bazie potrzebny ALTER TABLE.
-- Źródło danych: GUS REGON (BIR1), a nie Biała lista VAT.
-  - Biała lista obejmuje tylko zarejestrowanych podatników VAT. Mała firma
-    zwolniona z VAT, która nigdy się nie rejestrowała, w ogóle tam nie występuje.
-  - GUS REGON obejmuje wszystkie podmioty z REGON-em.
-  - GUS: SOAP, metoda DaneSzukajPodmioty (parametr nip), biblioteka Pythona: gusregon.
+- Model: companies.nip -> nullable=False, raczej unique=True (jedna firma = jedno konto;
+  brak kilku rekruterów z jednej firmy).
+- Źródło danych: GUS REGON (BIR1), obejmuje wszystkie podmioty z REGON-em.
+  - SOAP, metoda DaneSzukajPodmioty (parametr nip), biblioteka Pythona: gusregon.
   - Klucz produkcyjny trzeba zamówić w GUS (wg opisów bibliotek mailowo:
-    regon_bir@stat.gov.pl; potwierdzić na stronie GUS). Do testów jest
-    publiczny klucz z bazą testową.
-  - Jeśli jednak Biała lista: nowy adres https://wykazpodatnikowvat.mf.gov.pl/api/
-    (stary wl-api.mf.gov.pl działał do 1.12.2026), limit search: 100 zapytań/dzień
-    po max 30 NIP-ów, bez klucza.
-- Nowy moduł, np. app/registry.py: zapytanie o NIP, sprawdzenie, czy podmiot
+    regon_bir@stat.gov.pl; potwierdzić na stronie GUS). Do testów jest publiczny klucz
+    z bazą testową.
+- Odrzucona alternatywa: Biała lista VAT. Nie ma w niej małych firm zwolnionych z VAT,
+  które nigdy się nie rejestrowały. Gdyby jednak: https://wykazpodatnikowvat.mf.gov.pl/api/,
+  limit search: 100 zapytań/dzień po max 30 NIP-ów, bez klucza.
+- Nowy moduł, np. app/clients/registry.py: zapytanie o NIP, sprawdzenie, czy podmiot
   istnieje i nie ma daty zakończenia działalności.
 - register_employer, przed zapisem:
   - NIP nie istnieje / firma zlikwidowana -> 422
@@ -46,197 +135,18 @@ Cel: przy rejestracji pracodawcy sprawdzić, że firma o danym NIP istnieje i dz
 - Konsekwencja: rejestracja niemożliwa dla firm zagranicznych i osób prywatnych.
 
 
-3. Czy e-mail/konto należy do firmy z NIP-u
--------------------------------------------
-Sam poprawny NIP dowodzi tylko, że firma istnieje, a nie że rejestrujący
-ją reprezentuje (każdy może wpisać NIP dużej firmy).
-
-Możliwości (od najprostszej):
-- Odrzucanie darmowych skrzynek w e-mailu pracodawcy (gmail.com, wp.pl,
-  onet.pl, o2.pl, interia.pl, ...). Uwaga: odetnie małe firmy używające Gmaila.
-- Porównanie domeny e-maila ze stroną www / e-mailem z raportu GUS REGON.
-  Te pola są często puste, więc tylko jako podpowiedź, nie twarda blokada.
-- Ręczna akceptacja pracodawcy przez admina (najpewniejsza, wymaga pracy człowieka):
-  do zrobienia, opis w pkt 12.
-
-Proponowane połączenie:
-- potwierdzenie e-maila linkiem (pkt 1, zrobione) dla wszystkich,
-- dla pracodawców: istniejący NIP z REGON (pkt 2)
-  + ręczna akceptacja konta przez admina (pkt 12),
-- zgodność domeny jako podpowiedź dla admina.
-
-
-4. Logowanie: gdzie frontend trzyma token
------------------------------------------
-- Nagłówek "Authorization: Bearer ..." jest najprostszy i tak działa Swagger.
-  Token trzymany w JS jest jednak podatny na kradzież przez XSS.
-- Ciasteczko httpOnly jest bezpieczniejsze, ale wymaga ochrony CSRF
-  i ustawienia CORS z credentials.
-- Propozycja: obsłużyć oba sposoby; backend czyta token z ciasteczka albo z nagłówka.
-
-
-5. Logowanie: refresh tokeny
-----------------------------
-- Bez nich: krótki token i ponowne logowanie po wygaśnięciu. Mniej kodu.
-- Z nimi: tabela refresh_tokens (hash tokenu, data wygaśnięcia, unieważnienie),
-  rotacja przy każdym odświeżeniu oraz endpointy:
-  - POST /api/auth/refresh
-  - POST /api/auth/logout
-  Lepsze dla użytkownika, ale to mniej więcej drugie tyle pracy.
-
-
-6. Rate limiter: dalsze kroki
-----------------------------
-Jest: app/security/rate_limit.py, limit na IP z licznikami w Redisie (stałe okno,
-INCR + EXPIRE NX, IP jako HMAC). Gdy Redis nie działa: żądania przechodzą bez limitu
-(błąd w logach). Limity (stałe w app/resources/constants.py):
-- całe API poza /api/health: 100 / minutę
-- rejestracja (kandydat i pracodawca wspólnie): 10 / godzinę
-- logowanie: 20 / 15 min
-- zmiana hasła: 5 / 15 min, prośba o reset hasła: 5 / godzinę,
-  ponowne wysłanie linku potwierdzającego e-mail: 5 / godzinę
-- usuwanie konta: 5 / 15 min
-- wgrywanie logo: 20 / godzinę
-- moduł AI (/process, /save i edycja atrybutów, CV i oferty wspólnie): 60 / godzinę
-Bany: każde 429 z limitera to wykroczenie (wspólny licznik dla wszystkich limiterów);
-3 wykroczenia w 24 h -> ban na całe API na 20 min (potem licznik od zera).
-
-Do zrobienia, od najważniejszego:
-1) Łagodniejsze bany. Trzy odrzucenia to mało: gdy frontend przekroczy 100 żądań
-   na minutę i wyśle jeszcze trzy, użytkownik od razu ma bana, a na uczelni czy
-   w biurze dostają go wszyscy z tego samego IP.
-   Propozycja: BAN_THRESHOLD 3 -> 10, VIOLATION_WINDOW_SECONDS 24 h -> 1 h.
-2) Konfiguracja za proxy (przy wdrożeniu, bez zmian w kodzie). Bez niej wszyscy
-   użytkownicy mają wspólny limit i wspólnego bana (adres proxy).
-   - nginx: proxy_set_header X-Forwarded-For $remote_addr;
-     Przy okazji client_max_body_size 6m (domyślnie 1 MB, CV może mieć 5 MB)
-     i proxy_read_timeout 130s (domyślnie 60 s, na moduł AI czekamy do 120 s).
-   - uvicorn: --proxy-headers --forwarded-allow-ips=<IP nginxa>. Domyślnie ufa tylko
-     127.0.0.1, więc przy nginxie w osobnym kontenerze ta opcja jest konieczna.
-   - Port 8000 niedostępny z zewnątrz, zwłaszcza przy --forwarded-allow-ips=*
-     (inaczej każdy poda w nagłówku dowolne IP i ominie limity).
-   - Cloudflare / load balancer przed nginxem: dodatkowo moduł real_ip w nginxie.
-   - Sprawdzenie: w logach uvicorna ma być IP klienta, a nie nginxa.
-3) /api/health podlega banom (check_ip_ban jest zależnością całej aplikacji). Nie ma
-   limitu, ale zbanowane IP dostanie tam 429, więc monitoring może zgłosić fałszywą
-   awarię. Wyłączyć health z banów albo dodać białą listę IP w config.py.
-4) IPv6: liczyć po prefiksie /64 zamiast pełnego adresu (klient zwykle dostaje
-   całą pulę /64 i może zmieniać adres, omijając limit).
-5) Może poczekać:
-   - Odbanowanie przez admina: endpoint w admin.py (pliku jeszcze nie ma), przyjmuje IP,
-     liczy HMAC (client_id) i usuwa klucz ban:<hmac> oraz ratelimit:violations:<hmac>.
-   - Gdy Redis nie działa, każde chronione żądanie czeka ~1 s (redis_timeout) na każde
-     sprawdzenie. Zapamiętać awarię i przez np. 30 s nie pytać Redisa.
-   - Limity przenieść do config.py, żeby dało się je zmieniać z .env.
-
-
-7. Logowanie: dalsze kroki
---------------------------
-Jest: POST /api/auth/login (JWT w nagłówku Authorization: Bearer, ważny 60 min,
-bez refresh tokenów), GET /api/auth/me, get_current_user i require_role
-w app/dependencies.py, limit 20 prób logowania / 15 min z jednego IP.
-
-Zmiana i reset hasła (zrobione, app/services/passwords.py): PUT /api/auth/password,
-POST /api/auth/forgot-password i /reset-password. Jednorazowy link ważny 30 min, mail
-przez outbox. Każda zmiana hasła zwiększa users.token_version i unieważnia stare tokeny.
-
-- Strona frontendu /reset-password: czyta token z adresu (po #token=) i wysyła go
-  z nowym hasłem w POST /api/auth/reset-password.
-- Produkcja: własna domena z SPF i DKIM, dostawca poczty w MAIL_* (Mailpit tylko lokalnie).
-- /forgot-password ma limit tylko na IP (5 / godzinę), więc z wielu adresów IP da się
-  zasypać czyjąś skrzynkę linkami.
-- Wylogowanie ze wszystkich urządzeń: zrobione, POST /api/auth/logout-all (zwiększa
-  users.token_version). Wylogowanie jednego urządzenia nie unieważnia tokenu: frontend
-  go tylko usuwa, a skopiowany działa do wygaśnięcia. Rozwiązanie: refresh tokeny (pkt 5).
-- Zakładanie admina: zrobione, scripts/create_admin_account.py (hasło przez getpass).
-  Ewentualnie kolejni admini przez API: POST /api/admin/accounts z require_role(UserRole.ADMIN).
-
-
-8. Usuwanie konta: dalsze kroki
--------------------------------
-Jest: DELETE /api/accounts/delete i DELETE /api/employer/accounts/delete
-(token + hasło), baza usuwa kaskadowo profil/firmę, oferty, CV (metadane)
-i aplikacje. Wydane tokeny usuniętego konta przestają działać od razu
-(get_current_user nie znajduje użytkownika -> 401).
-
-Kandydat (zrobione, app/services/candidates.py: delete_candidate_account):
-hasło -> baza. CV w module AI i pliki cvs/{user_id}/ w SeaweedFS usuwa outbox (pkt 11).
-
-Pracodawca (zrobione, app/services/companies.py: delete_employer_account):
-hasło -> baza. Oferty w module AI usuwa outbox (pkt 11).
-
-Zostało:
-- Usunięcie pracodawcy kasuje też aplikacje kandydatów na jego oferty -
-  rozważyć powiadomienie kandydatów albo zamknięcie ofert zamiast kasowania.
-
-
-9. Autoryzacja modułu AI
-------------------------
-Moduł AI (repozytorium jobboard) nie sprawdza, kto go wywołuje. Każdy, kto ma
-do niego dostęp, może podać dowolne user_uuid / company_uuid i czytać,
-zmieniać albo usuwać cudze CV i oferty. Backend sprawdza właściciela po
-tokenie, ale to nic nie daje, jeśli moduł AI da się wywołać bezpośrednio.
-
-- Minimum: moduł AI niedostępny z zewnątrz. W docker-compose wspólna sieć
-  wewnętrzna z backendem, bez wystawiania portu na hoście (albo tylko 127.0.0.1).
-- Do tego wspólny sekret: nagłówek np. "X-Internal-Api-Key" ustawiany przez
-  app/clients/ai_module.py (AsyncClient(headers=...)) i sprawdzany w module AI zależnością
-  podpiętą pod wszystkie routery poza /health. Porównanie hmac.compare_digest.
-  Klucz w .env obu modułów (AI_API_KEY), bez wartości domyślnej.
-- Ewentualnie później: mTLS albo krótko żyjący JWT podpisany przez backend
-  (aud="ai", sub=user_uuid), wtedy moduł AI może też sam sprawdzać właściciela.
-- Rotacja klucza: moduł AI przyjmuje przez chwilę dwa klucze (stary i nowy).
-
-
-10. Osierocone pliki CV w SeaweedFS
------------------------------------
-Zrobione: /api/cvs/process przed zapisem pliku dodaje do outboxa opóźniony wpis
-(2 h), który usuwa plik, jeśli kandydat nie zatwierdził szkicu. Pliki porzucone przed
-wprowadzeniem outboxa (bez wiersza w cv_files) trzeba usunąć jednorazowo ręcznie.
-
-
-11. Spójność backendu, modułu AI i magazynu plików
---------------------------------------------------
-Zrobione (transactional outbox): tabela outbox, app/services/outbox.py (dodawanie
-wpisów) i app/workers/outbox_worker.py (pętla w lifespan). Wpis "rekord X wymaga
-synchronizacji" zapisuje się w jednej transakcji ze zmianą, a pętla doprowadza
-moduł AI i SeaweedFS do aktualnego stanu z bazy i ponawia błędy do skutku.
-- Przez outbox: przedłużanie, zamykanie, usuwanie i edycja pól oferty, usuwanie CV
-  (moduł AI i plik), usuwanie kont. Poza edycją działają też, gdy moduł AI leży.
-- Synchronicznie, bo moduł AI może odrzucić dane: /process, /save, edycja treści
-  i atrybutów. Przed /save i edycją tytułu/opisu zapisywany jest opóźniony wpis
-  (strażnik, 15 min), który po nieudanym commicie usuwa sierotę z modułu AI,
-  przywraca aktywne CV albo stary tytuł i opis.
-- Po /save jest też drugi strażnik (25 h): usuwa rekord, który worker modułu AI utworzył
-  po długim postoju, choć w backendzie był już usunięty. Zakłada, że arq porzuca
-  czekające zadania po dobie (domyślne expires_extra_ms); przy zmianie tego w module AI
-  zmienić też OUTBOX_LATE_GUARD_DELAY_SECONDS.
-
-Zostało:
-- Edycja samych pól z bazy (np. widełek) nadal wymaga działającego modułu AI, bo
-  odpowiedź PATCH zawiera atrybuty, które są tylko tam.
-- Gdy moduł AI przyjmie /save, ale jego worker ostatecznie nie zapisze rekordu, wpis
-  jest ponawiany co 10 min bez końca (ERROR w logach od 10. próby). Backend nie ma
-  z czego odtworzyć rekordu; trzeba dodać ofertę/CV od nowa.
-- Monitoring: alert na wpisy z dużym attempts
-  (SELECT * FROM outbox WHERE attempts >= 10), ewentualnie w /api/health.
-- Moduł AI nie sprawdza, kto go wywołuje (pkt 9), w tym PUT /offers/details
-  i /offers/period.
-
-
-12. Zatwierdzanie kont pracodawców przez admina
------------------------------------------------
+7. Zatwierdzanie kont pracodawców przez admina
+----------------------------------------------
 Cel: konto pracodawcy staje się aktywne dopiero, gdy zatwierdzi je admin.
 
-Najpierw potrzebny: router admin.py z require_role(UserRole.ADMIN). Konto admina zakłada
-już scripts/create_admin_account.py (pkt 7).
-
+- Najpierw router admin.py z require_role(UserRole.ADMIN). Konto admina zakłada
+  scripts/create_admin_account.py; ewentualnie kolejni admini przez
+  POST /api/admin/accounts.
 - Model (companies, bo zatwierdzana jest firma): approval_status
   (pending / approved / rejected, domyślnie pending), approval_decided_at,
   approval_decided_by (id admina), rejection_reason (NULL).
   Nie używać users.is_blocked: blokada to co innego i uniemożliwia logowanie.
-- Migracja w docs/migracje: istniejące firmy oznaczyć jako approved, żeby nie odciąć
-  działających kont.
+- Istniejące firmy oznaczyć w bazie jako approved, żeby nie odciąć działających kont.
 - Przed zatwierdzeniem pracodawca może się logować, potwierdzić e-mail, uzupełnić profil
   firmy i usunąć konto, ale nie może dodawać ofert (/process i /save -> 403).
   Sprawdzenie obok verified_email=True, np. osobna zależność require_approved_employer.
@@ -245,29 +155,75 @@ już scripts/create_admin_account.py (pkt 7).
                                                     czy e-mail jest potwierdzony)
   - POST /api/admin/employers/{company_id}/approve
   - POST /api/admin/employers/{company_id}/reject  (body: reason)
-  Zatwierdzać dopiero po potwierdzeniu e-maila (pkt 1), inaczej 409.
+  Zatwierdzać dopiero po potwierdzeniu e-maila, inaczej 409.
 - Status i powód odrzucenia widoczne dla pracodawcy w GET /api/employer/accounts/company.
-- Maile przez outbox: do pracodawcy o decyzji, ewentualnie do admina o nowym zgłoszeniu.
-  Nowy rodzaj wpisu = zmiana CHECK outbox_kind w bazie (jak w 002_potwierdzanie_emaila.sql).
+- Maile przez outbox (nowy rodzaj wpisu): do pracodawcy o decyzji, ewentualnie do admina
+  o nowym zgłoszeniu.
+- Pomoc przy decyzji: dane z REGON (pkt 6) i zgodność domeny e-maila (pkt 8).
+- Testy: 403 przed zatwierdzeniem, dostęp tylko dla admina, zatwierdzenie odblokowuje oferty.
 - Do ustalenia:
   - czy odrzucony pracodawca może poprawić dane i zgłosić się ponownie,
   - czy zmiana nazwy firmy po zatwierdzeniu wymaga ponownej akceptacji (inaczej
     zatwierdzona firma może zmienić nazwę na cudzą),
   - czy da się cofnąć zatwierdzenie i co wtedy z opublikowanymi ofertami.
-- Pomoc przy decyzji: dane z rejestru REGON (pkt 2) i zgodność domeny e-maila (pkt 3).
-- Testy: 403 przed zatwierdzeniem, dostęp tylko dla admina, zatwierdzenie odblokowuje oferty.
 
 
-13. Zaproszenie kandydata do aplikowania
+8. Czy konto należy do firmy z NIP-u
+------------------------------------
+Sam poprawny NIP dowodzi tylko, że firma istnieje, a nie że rejestrujący ją reprezentuje
+(każdy może wpisać NIP dużej firmy). Najpewniejsza jest akceptacja przez admina (pkt 7).
+Dodatkowo:
+
+- Porównanie domeny e-maila ze stroną www / e-mailem z raportu GUS REGON. Te pola są
+  często puste, więc tylko jako podpowiedź dla admina, nie twarda blokada.
+- Ewentualnie odrzucanie darmowych skrzynek (gmail.com, wp.pl, onet.pl, o2.pl,
+  interia.pl, ...). Uwaga: odetnie małe firmy używające Gmaila.
+
+
+C. LOGOWANIE I KONTA
+====================
+
+9. Refresh tokeny
+-----------------
+Teraz: JWT ważny 60 min i ponowne logowanie po wygaśnięciu. Wylogowanie jednego
+urządzenia nie unieważnia tokenu: frontend go tylko usuwa, a skopiowany działa do
+wygaśnięcia (POST /api/auth/logout-all unieważnia wszystkie naraz).
+
+- Tabela refresh_tokens (hash tokenu, data wygaśnięcia, unieważnienie), rotacja przy
+  każdym odświeżeniu.
+- Endpointy: POST /api/auth/refresh, POST /api/auth/logout.
+- Koszt: mniej więcej drugie tyle pracy co obecne logowanie.
+
+
+10. Token w ciasteczku httpOnly
+-------------------------------
+- Nagłówek "Authorization: Bearer ..." jest najprostszy i tak działa Swagger, ale token
+  trzymany w JS jest podatny na kradzież przez XSS.
+- Ciasteczko httpOnly jest bezpieczniejsze, ale wymaga ochrony CSRF i ustawienia CORS
+  z credentials.
+- Propozycja: obsłużyć oba sposoby; backend czyta token z ciasteczka albo z nagłówka.
+
+
+11. Konta: drobniejsze sprawy
+-----------------------------
+- Konta nigdy niepotwierdzone zostają w bazie i zajmują e-mail (właściciel adresu może
+  przejąć konto resetem hasła). Ewentualnie usuwać je po np. 30 dniach.
+- Usunięcie konta pracodawcy kasuje też aplikacje kandydatów na jego oferty. Rozważyć
+  powiadomienie kandydatów albo zamknięcie ofert zamiast kasowania.
+
+
+D. NOWE FUNKCJE
+===============
+
+12. Zaproszenie kandydata do aplikowania
 ----------------------------------------
 Cel: pracodawca może odezwać się do pasującego kandydata, który nie aplikował, bez
 poznawania jego danych. Klika "zaproś", kandydat dostaje maila z linkiem do oferty
 i sam decyduje, czy się ujawni (aplikując).
 
-Jest: GET /api/employer/offers/matches/{offer_id} (kandydaci anonimowo, bez
+Podstawa: GET /api/employer/offers/matches/{offer_id} (kandydaci anonimowo, bez
 identyfikatorów) i wysyłka maili przez outbox.
 
-Do zrobienia:
 - Identyfikator kandydata w odpowiedzi /matches, którym pracodawca wskaże, kogo zaprasza.
   Nie user_uuid ani file_uuid, tylko wartość ważna dla jednej oferty (np. podpisany
   token), żeby nie dało się rozpoznać tej samej osoby w różnych ofertach.
@@ -275,8 +231,21 @@ Do zrobienia:
   zaproszenie na ofertę. W /matches oznaczać już zaproszonych.
 - Endpoint, np. POST /api/employer/offers/invite/{offer_id}; tylko dla widocznej oferty
   i kandydata, który na nią nie aplikował.
-- Mail przez outbox: nowy rodzaj wpisu = zmiana CHECK outbox_kind w bazie
-  (jak w 003_dopasowanie_aplikacji.sql). Link prowadzi do oferty na FRONTEND_URL.
+- Mail przez outbox (nowy rodzaj wpisu). Link prowadzi do oferty na FRONTEND_URL.
 - Limit zaproszeń na pracodawcę, żeby nie dało się spamować kandydatów.
 - Kandydat musi móc wyłączyć zaproszenia (ustawienie w profilu i link w mailu).
 - Do ustalenia: czy zaproszenia są domyślnie włączone, czy wymagają zgody kandydata.
+
+
+E. UTRZYMANIE
+=============
+
+13. Outbox i spójność z modułem AI
+----------------------------------
+- Monitoring: alert na wpisy z dużym attempts
+  (SELECT * FROM outbox WHERE attempts >= 10), ewentualnie w /api/health.
+- Gdy moduł AI przyjmie /save, ale jego worker ostatecznie nie zapisze rekordu, wpis
+  jest ponawiany co 10 min bez końca (ERROR w logach od 10. próby). Backend nie ma
+  z czego odtworzyć rekordu; trzeba dodać ofertę/CV od nowa.
+- Edycja samych pól z bazy (np. widełek) wymaga działającego modułu AI, bo odpowiedź
+  PATCH zawiera atrybuty, które są tylko tam.
