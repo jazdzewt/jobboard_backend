@@ -30,6 +30,7 @@ from app.models.schemas import (
     OfferDraftResponse,
     OfferExtendRequest,
     OfferSaveRequest,
+    SaveStatusResponse,
 )
 from app.security.rate_limit import ai_module_rate_limit
 from app.services import employer_offers as offer_service
@@ -135,6 +136,32 @@ async def save_offer(
     company = await get_approved_company(db, user)
 
     return await offer_service.save_offer(db, company, body, ai_module_client, redis)
+
+
+@router.get(
+    "/save-status/{offer_id}",
+    response_model=SaveStatusResponse,
+    summary="Stan zapisu własnej oferty",
+)
+async def get_offer_save_status(
+    offer_id: UUID,
+    user: UserEntity = Depends(_employer),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Mówi, czy moduł AI skończył zapis oferty zlecony przez ``/save``.
+
+    To nie to samo co ``status`` oferty (``active``, ``closed``). Dopóki stan nie jest
+    ``saved``, oferty nie ma w wyszukiwarce ani w dopasowaniach. Po ``failed`` trzeba ją
+    usunąć i dodać od nowa.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy brak firmy albo takiej
+            oferty w firmie, 502/503, gdy moduł AI nie działa.
+    """
+    company = await get_own_company(db, user)
+
+    return await offer_service.get_offer_save_status(db, company, offer_id, ai_module_client)
 
 
 @router.get(

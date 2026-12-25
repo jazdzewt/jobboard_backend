@@ -543,6 +543,49 @@ def test_update_cv_attributes_as_employer_returns_403(session, ai) -> None:
     assert response.status_code == 403
 
 
+# --- stan zapisu ---
+
+
+@pytest.mark.parametrize("status", ["queued", "processing", "saved", "failed"])
+def test_cv_save_status(candidate, session, ai, status) -> None:
+    cv = _own_cv(session, candidate)
+    ai.get_cv_save_status.return_value = {"file_uuid": str(cv.id), "status": status}
+
+    response = client.get(f"{URL}/save-status/{cv.id}", headers=bearer(candidate))
+
+    assert response.status_code == 200
+    assert response.json() == {"id": str(cv.id), "save_status": status}
+    ai.get_cv_save_status.assert_called_once_with(cv.id)
+
+
+def test_save_status_of_cv_lost_by_ai_is_failed(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.get_cv_save_status.side_effect = AIServiceResponseError(404, "Save job not found!")
+
+    response = client.get(f"{URL}/save-status/{cv.id}", headers=bearer(candidate))
+
+    assert response.status_code == 200
+    assert response.json()["save_status"] == "failed"
+
+
+def test_save_status_when_ai_is_down_returns_503(candidate, session, ai) -> None:
+    cv = _own_cv(session, candidate)
+    ai.get_cv_save_status.side_effect = AIServiceError("down")
+
+    response = client.get(f"{URL}/save-status/{cv.id}", headers=bearer(candidate))
+
+    assert response.status_code == 503
+
+
+def test_save_status_of_unknown_cv_returns_404(candidate, session, ai) -> None:
+    session.scalar = AsyncMock(return_value=None)
+
+    response = client.get(f"{URL}/save-status/{uuid4()}", headers=bearer(candidate))
+
+    assert response.status_code == 404
+    ai.get_cv_save_status.assert_not_called()
+
+
 # --- lista własnych CV ---
 
 

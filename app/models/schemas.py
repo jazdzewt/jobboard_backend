@@ -418,6 +418,16 @@ def check_publication_end(expires_at: datetime, start: datetime) -> None:
         )
 
 
+class SaveStatusResponse(BaseModel):
+    """Stan zapisu CV albo oferty w module AI, który zapisuje je w tle po ``/save``.
+
+    Nie mylić ze statusem oferty (``JobOfferStatus``), który mówi, czy jest publikowana.
+    """
+
+    id: UUID
+    save_status: Literal["queued", "processing", "saved", "failed"]
+
+
 class CVAttributesResponse(BaseModel):
     """Atrybuty zapisanego CV z modułu AI."""
 

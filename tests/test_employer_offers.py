@@ -822,6 +822,41 @@ def test_get_offer_not_yet_in_ai_returns_409(employer, session, ai) -> None:
     assert response.status_code == 409
 
 
+def test_offer_save_status(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.get_offer_save_status.return_value = {"offer_uuid": str(offer.id), "status": "processing"}
+
+    response = client.get(f"{URL}/save-status/{offer.id}", headers=bearer(user))
+
+    assert response.status_code == 200
+    assert response.json() == {"id": str(offer.id), "save_status": "processing"}
+    ai.get_offer_save_status.assert_called_once_with(offer.id)
+
+
+def test_save_status_of_offer_lost_by_ai_is_failed(employer, session, ai) -> None:
+    user, company = employer
+    offer = _saved_offer(company)
+    _with_offer(session, company, offer)
+    ai.get_offer_save_status.side_effect = AIServiceResponseError(404, "Save job not found!")
+
+    response = client.get(f"{URL}/save-status/{offer.id}", headers=bearer(user))
+
+    assert response.status_code == 200
+    assert response.json()["save_status"] == "failed"
+
+
+def test_save_status_of_unknown_offer_returns_404(employer, session, ai) -> None:
+    user, company = employer
+    _with_offer(session, company, None)
+
+    response = client.get(f"{URL}/save-status/{uuid4()}", headers=bearer(user))
+
+    assert response.status_code == 404
+    ai.get_offer_save_status.assert_not_called()
+
+
 def test_update_offer_db_only_fields_do_not_change_ai(employer, session, ai) -> None:
     user, company = employer
     offer = _saved_offer(company)

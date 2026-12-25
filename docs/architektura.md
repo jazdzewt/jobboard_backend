@@ -408,14 +408,14 @@ Identyfikatory nadaje backend i są wspólne dla obu systemów:
 
 | Wywołanie w backendzie | Endpointy modułu AI |
 |---|---|
-| synchronicznie (CV) | `POST /cvs/process`, `POST /cvs/save`, `GET` i `PATCH /cvs/attributes`, `POST /cvs/…/matches` |
-| synchronicznie (oferty) | `POST /offers/process`, `POST /offers/save`, `GET` i `PATCH /offers/attributes`, `POST /offers/…/matches`, `GET /search/offers` |
+| synchronicznie (CV) | `POST /cvs/process`, `POST /cvs/save`, `GET /cvs/status`, `GET` i `PATCH /cvs/attributes`, `POST /matches/cvs/…` |
+| synchronicznie (oferty) | `POST /offers/process`, `POST /offers/save`, `GET /offers/status`, `GET` i `PATCH /offers/attributes`, `POST /matches/offers/…`, `GET /search/offers` |
 | synchronicznie (stałe, cache 1 h w Redisie) | `GET /constants` |
-| przez outbox | `set_active` / `set_inactive`, `/offers/period`, `/offers/details`, `delete`, `delete_all`, przywracanie treści oferty, `/offers/…/score` |
+| przez outbox | `set_active` / `set_inactive`, `/offers/period`, `/offers/details`, `delete`, `delete_all`, przywracanie treści oferty, `/matches/offers/…/score` |
 
-`POST /offers/…/matches` zasila podgląd pasujących kandydatów. Backend usuwa z niego identyfikatory, bo ci kandydaci nie aplikowali. `POST /cvs/…/matches` zwraca oferty dopasowane do kandydata, a backend dokłada do nich swoje dane i pomija niewidoczne.
+`POST /matches/offers/…` zasila podgląd pasujących kandydatów. Backend usuwa z niego identyfikatory, bo ci kandydaci nie aplikowali. `POST /matches/cvs/…` zwraca oferty dopasowane do kandydata, a backend dokłada do nich swoje dane i pomija niewidoczne.
 
-Zamianę błędów na odpowiedzi HTTP robi `ai_errors` (`app/services/ai_errors.py`), a jej wynik opisuje [`api.md`](api.md#błędy-modułu-ai). Moduł AI zapisuje rekordy w tle, więc jego `404` dla rekordu, który jest w bazie backendu, oznacza „jeszcze nie gotowe” i daje `409`.
+Zamianę błędów na odpowiedzi HTTP robi `ai_errors` (`app/services/ai_errors.py`), a jej wynik opisuje [`api.md`](api.md#błędy-modułu-ai). Moduł AI zapisuje rekordy w tle, więc jego `404` dla rekordu, który jest w bazie backendu, oznacza „jeszcze nie gotowe” i daje `409`. Wyjątkiem są endpointy `save-status`: tam `404` oznacza, że nie ma ani rekordu, ani zadania zapisu, i daje `failed`.
 
 Stałe, które muszą się zgadzać w obu repozytoriach:
 
@@ -514,11 +514,13 @@ erDiagram
 | GET | `/api/cvs` | kandydat | Lista własnych CV |
 | POST | `/api/cvs/process` | kandydat ✉ | Wgranie PDF, propozycja atrybutów |
 | POST | `/api/cvs/save` | kandydat ✉ | Zapis CV |
+| GET | `/api/cvs/save-status/{cv_id}` | kandydat | Stan zapisu CV w module AI |
 | GET, PATCH | `/api/cvs/attributes/{cv_id}` | kandydat | Atrybuty CV |
 | DELETE | `/api/cvs/delete/{cv_id}` | kandydat | Usunięcie CV |
 | GET | `/api/employer/offers` | pracodawca | Lista własnych ofert z liczbą aplikacji |
 | POST | `/api/employer/offers/process` | pracodawca ✉ ✔ | Dane oferty, propozycja atrybutów |
 | POST | `/api/employer/offers/save` | pracodawca ✉ ✔ | Zapis oferty |
+| GET | `/api/employer/offers/save-status/{offer_id}` | pracodawca | Stan zapisu oferty w module AI |
 | GET, PATCH | `/api/employer/offers/attributes/{offer_id}` | pracodawca | Oferta z atrybutami, edycja |
 | GET | `/api/employer/offers/matches/{offer_id}` | pracodawca | Pasujący kandydaci, anonimowo |
 | PUT | `/api/employer/offers/extend/{offer_id}` | pracodawca | Przedłużenie lub wznowienie |
@@ -597,7 +599,7 @@ Logowanie, tokeny i ukrywanie istnienia kont opisuje sekcja 4, limity i bany sek
 **Działanie**
 - **Brak narzędzia do migracji:** tabele tworzy `create_all`, które nie zmienia istniejących tabel. Nowe kolumny i zmiany `CHECK` trzeba wprowadzić w istniejącej bazie ręcznie, skryptami z `docs/migracje/`.
 - **Publiczny `/api/health` nie sprawdza modułu AI ani poczty.** Moduł AI widać w `/api/admin/health`, a kłopoty z pocztą w `/api/admin/outbox`, ale nikt nie dostaje o nich powiadomienia.
-- **Zapis utracony w module AI:** jeśli przyjmie on `/save`, ale jego worker ostatecznie nie zapisze rekordu, wpis w outboxie jest ponawiany bez końca, a ofertę lub CV trzeba dodać od nowa.
+- **Zapis utracony w module AI:** jeśli przyjmie on `/save`, ale jego worker ostatecznie nie zapisze rekordu, wpis w outboxie jest ponawiany bez końca, a ofertę lub CV trzeba usunąć i dodać od nowa. Użytkownik widzi to jako `failed` w `save-status`; poprzednie CV nie staje się wtedy samo z powrotem aktywne.
 
 ---
 

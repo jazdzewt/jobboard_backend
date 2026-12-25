@@ -49,6 +49,7 @@ from app.models.schemas import (
     OfferDraftResponse,
     OfferExtendRequest,
     OfferSaveRequest,
+    SaveStatusResponse,
     check_active_from,
     check_publication_end,
 )
@@ -58,7 +59,7 @@ from app.resources.constants import (
     OFFER_MAX_DURATION_DAYS,
     OFFER_REOPEN_WINDOW_DAYS,
 )
-from app.services.ai_errors import ai_errors
+from app.services.ai_errors import ai_errors, read_save_status
 from app.services.outbox import commit_guard, commit_save_guards, enqueue
 
 logger = logging.getLogger(__name__)
@@ -343,6 +344,23 @@ async def get_offer_details(
     with ai_errors("Offer", missing_is_pending=True):
         attributes = await ai_module_client.get_offer_attributes(company.id, offer.id)
     return _details_response(offer, attributes)
+
+
+async def get_offer_save_status(
+    db: AsyncSession,
+    company: CompanyEntity,
+    offer_id: UUID,
+    ai_module_client: AIModuleClient,
+) -> SaveStatusResponse:
+    """Zwraca stan zapisu oferty firmy w module AI.
+
+    Raises:
+        HTTPException: 404, gdy firma nie ma takiej oferty, 502/503, gdy moduł AI nie działa.
+    """
+    offer = await _get_offer(db, company, offer_id)
+    return await read_save_status(
+        "Offer", offer.id, ai_module_client.get_offer_save_status(offer.id)
+    )
 
 
 async def list_matching_candidates(

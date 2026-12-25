@@ -149,6 +149,17 @@ class AIModuleClient:
             },
         )
 
+    async def get_cv_save_status(self, file_uuid: UUID) -> dict[str, Any]:
+        """Zwraca stan zapisu CV zleconego przez ``/save`` (``GET /cvs/status/{file_uuid}``).
+
+        Moduł AI nie sprawdza właściciela, więc trzeba to zrobić przed wywołaniem.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma ani rekordu, ani zadania zapisu (404).
+        """
+        return await self._request("GET", f"/cvs/status/{file_uuid}")
+
     async def get_cv_attributes(self, user_uuid: UUID, file_uuid: UUID) -> dict[str, Any]:
         """Zwraca atrybuty zapisanego CV (``GET /cvs/attributes/{user_uuid}/{file_uuid}``).
 
@@ -341,6 +352,17 @@ class AIModuleClient:
             params += [(name, str(item)) for item in values if item is not None]
         return await self._request("GET", "/search/offers", params=params)
 
+    async def get_offer_save_status(self, offer_uuid: UUID) -> dict[str, Any]:
+        """Zwraca stan zapisu oferty zleconego przez ``/save`` (``GET /offers/status/{offer_uuid}``).
+
+        Moduł AI nie sprawdza właściciela, więc trzeba to zrobić przed wywołaniem.
+
+        Raises:
+            AIServiceError: Gdy moduł AI jest niedostępny.
+            AIServiceResponseError: Gdy nie ma ani rekordu, ani zadania zapisu (404).
+        """
+        return await self._request("GET", f"/offers/status/{offer_uuid}")
+
     async def get_offer_attributes(self, company_uuid: UUID, offer_uuid: UUID) -> dict[str, Any]:
         """Zwraca atrybuty zapisanej oferty (``GET /offers/attributes/{company_uuid}/{offer_uuid}``).
 
@@ -378,7 +400,7 @@ class AIModuleClient:
     ) -> dict[str, Any]:
         """Zwraca policzone dopasowania widocznych ofert do aktywnego CV, od najlepszych.
 
-        Wywołuje ``POST /cvs/{user_uuid}/matches``.
+        Wywołuje ``POST /matches/cvs/{user_uuid}``.
 
         Raises:
             AIServiceError: Gdy moduł AI jest niedostępny.
@@ -386,7 +408,7 @@ class AIModuleClient:
         """
         return await self._request(
             "POST",
-            f"/cvs/{user_uuid}/matches",
+            f"/matches/cvs/{user_uuid}",
             json={
                 "limit": limit,
                 "offset": offset,
@@ -405,7 +427,7 @@ class AIModuleClient:
     ) -> dict[str, Any]:
         """Zwraca policzone dopasowania aktywnych CV do oferty, od najlepszych.
 
-        Wywołuje ``POST /offers/{company_uuid}/{offer_uuid}/matches``. Wynik zawiera
+        Wywołuje ``POST /matches/offers/{company_uuid}/{offer_uuid}``. Wynik zawiera
         identyfikatory kandydatów, których nie wolno przekazywać pracodawcy.
 
         Raises:
@@ -414,7 +436,7 @@ class AIModuleClient:
         """
         return await self._request(
             "POST",
-            f"/offers/{company_uuid}/{offer_uuid}/matches",
+            f"/matches/offers/{company_uuid}/{offer_uuid}",
             json={
                 "limit": limit,
                 "offset": offset,
@@ -425,7 +447,7 @@ class AIModuleClient:
     async def score_cv(
         self, company_uuid: UUID, offer_uuid: UUID, user_uuid: UUID, file_uuid: UUID
     ) -> dict[str, Any]:
-        """Liczy dopasowanie CV do oferty (``POST /offers/{company_uuid}/{offer_uuid}/score``).
+        """Liczy dopasowanie CV do oferty (``POST /matches/offers/{company_uuid}/{offer_uuid}/score``).
 
         Działa też dla nieaktywnego CV i dla CV, które nie spełnia wymagań oferty.
 
@@ -436,7 +458,7 @@ class AIModuleClient:
         """
         return await self._request(
             "POST",
-            f"/offers/{company_uuid}/{offer_uuid}/score",
+            f"/matches/offers/{company_uuid}/{offer_uuid}/score",
             json={"user_uuid": str(user_uuid), "file_uuid": str(file_uuid)},
         )
 

@@ -34,13 +34,14 @@ from app.models.schemas import (
     CVFileResponse,
     CVSaveRequest,
     PageParams,
+    SaveStatusResponse,
 )
 from app.resources.constants import (
     CV_DRAFT_TTL_SECONDS,
     CV_FILENAME_MAX_LENGTH,
     OUTBOX_CV_DRAFT_FILE_DELAY_SECONDS,
 )
-from app.services.ai_errors import ai_errors
+from app.services.ai_errors import ai_errors, read_save_status
 from app.services.outbox import commit_guard, commit_save_guards, enqueue
 
 logger = logging.getLogger(__name__)
@@ -259,6 +260,18 @@ async def _get_own_cv(db: AsyncSession, user: UserEntity, cv_id: UUID) -> CVFile
     if cv is None:
         raise HTTPException(404, "CV not found!")
     return cv
+
+
+async def get_cv_save_status(
+    db: AsyncSession, user: UserEntity, cv_id: UUID, ai_module_client: AIModuleClient
+) -> SaveStatusResponse:
+    """Zwraca stan zapisu CV kandydata w module AI.
+
+    Raises:
+        HTTPException: 404, gdy kandydat nie ma takiego CV, 502/503, gdy moduł AI nie działa.
+    """
+    cv = await _get_own_cv(db, user, cv_id)
+    return await read_save_status("CV", cv.id, ai_module_client.get_cv_save_status(cv.id))
 
 
 def _attributes_response(cv: CVFileEntity, attributes: dict) -> CVAttributesResponse:

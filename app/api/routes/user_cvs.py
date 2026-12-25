@@ -21,6 +21,7 @@ from app.models.schemas import (
     CVFileResponse,
     CVSaveRequest,
     PageParams,
+    SaveStatusResponse,
 )
 from app.security.rate_limit import ai_module_rate_limit
 from app.services import cvs as cv_service
@@ -114,6 +115,27 @@ async def save_cv(
             429 po przekroczeniu limitu żądań do modułu AI, 502/503, gdy moduł AI albo Redis nie działa.
     """
     return await cv_service.save_cv(db, user, body, ai_module_client, redis)
+
+
+@router.get(
+    "/save-status/{cv_id}", response_model=SaveStatusResponse, summary="Stan zapisu własnego CV"
+)
+async def get_cv_save_status(
+    cv_id: UUID,
+    user: UserEntity = Depends(_candidate),
+    db: AsyncSession = Depends(get_db),
+    ai_module_client: AIModuleClient = Depends(get_ai_module_client),
+):
+    """Mówi, czy moduł AI skończył zapis CV zlecony przez ``/save``.
+
+    ``queued`` i ``processing`` znaczą, że zapis trwa. Po ``failed`` CV trzeba usunąć
+    i dodać od nowa.
+
+    Raises:
+        HTTPException: 401/403 jak w ``require_role``, 404, gdy kandydat nie ma takiego CV,
+            502/503, gdy moduł AI nie działa.
+    """
+    return await cv_service.get_cv_save_status(db, user, cv_id, ai_module_client)
 
 
 @router.get(

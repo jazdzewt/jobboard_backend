@@ -1,12 +1,15 @@
 """Zamiana błędów modułu AI na odpowiedzi HTTP, wspólna dla CV i ofert."""
 
 import logging
-from collections.abc import Generator
+from collections.abc import Awaitable, Generator
 from contextlib import contextmanager
+from typing import Any
+from uuid import UUID
 
 from fastapi import HTTPException
 
 from app.clients.ai_module import AIServiceError, AIServiceResponseError
+from app.models.schemas import SaveStatusResponse
 
 logger = logging.getLogger(__name__)
 
@@ -42,3 +45,25 @@ def ai_errors(subject: str, *, missing_is_pending: bool = False) -> Generator[No
     except AIServiceError:
         logger.exception("AI service unavailable")
         raise HTTPException(503, unavailable)
+
+
+async def read_save_status(
+    subject: str, record_id: UUID, request: Awaitable[dict[str, Any]]
+) -> SaveStatusResponse:
+    """Zwraca stan zapisu w module AI rekordu, który jest już w bazie backendu.
+
+    404 z modułu AI to ``failed``: backend zapisuje rekord dopiero po przyjęciu go do
+    kolejki, więc brak rekordu i zadania znaczy, że zapis przepadł (moduł AI pamięta
+    o nieudanym tylko przez godzinę).
+
+    Raises:
+        HTTPException: 502/503, gdy moduł AI nie działa.
+    """
+    with ai_errors(subject):
+        try:
+            save_status = (await request)["status"]
+        except AIServiceResponseError as e:
+            if e.status_code != 404:
+                raise
+            save_status = "failed"
+    return SaveStatusResponse(id=record_id, save_status=save_status)

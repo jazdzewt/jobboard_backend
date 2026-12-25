@@ -335,6 +335,46 @@ async def test_attribute_reads_use_owner_in_path() -> None:
 
 
 @pytest.mark.asyncio
+async def test_save_status_paths() -> None:
+    record = uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": "queued"})
+
+    client = _client(handler)
+    assert await client.get_cv_save_status(record) == {"status": "queued"}
+    assert await client.get_offer_save_status(record) == {"status": "queued"}
+
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("GET", f"/cvs/status/{record}"),
+        ("GET", f"/offers/status/{record}"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_match_paths() -> None:
+    owner, offer, user, cv = uuid4(), uuid4(), uuid4(), uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    client = _client(handler)
+    await client.get_cv_matches(user, limit=10, offset=0, exclude_offer_uuids=[])
+    await client.get_offer_matches(owner, offer, limit=10, offset=0, exclude_user_uuids=[])
+    await client.score_cv(owner, offer, user, cv)
+
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", f"/matches/cvs/{user}"),
+        ("POST", f"/matches/offers/{owner}/{offer}"),
+        ("POST", f"/matches/offers/{owner}/{offer}/score"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_attribute_updates_send_ids_and_only_changes() -> None:
     owner, record = uuid4(), uuid4()
     seen: list[httpx.Request] = []

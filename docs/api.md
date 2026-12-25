@@ -611,6 +611,32 @@ Odpowiedź może trwać długo (do 120 s), bo moduł AI czeka na LLM.
 
 ---
 
+### `GET /api/cvs/save-status/{cv_id}`: stan zapisu CV
+
+**Dostęp:** kandydat.
+
+Moduł AI zapisuje rekord w tle po `/save`. Odpytywać po `/save` co 2–3 s, aż `save_status` będzie równy `saved` albo `failed`; po minucie rzadziej, bo przy awarii ponawianie trwa do kilkunastu minut, a zbyt częste żądania wyczerpują [limit](#limity-żądań).
+
+**Odpowiedź `200`:** `SaveStatusResponse`
+
+```json
+{ "id": "…", "save_status": "processing" }
+```
+
+| `save_status` | Znaczenie |
+|---|---|
+| `queued` | czeka w kolejce, także na ponowną próbę |
+| `processing` | właśnie jest zapisywane |
+| `saved` | zapisane; dopasowania mogą się jeszcze liczyć |
+| `failed` | zapis przepadł, trzeba usunąć rekord i dodać go od nowa |
+
+| Kod | Kiedy |
+|---|---|
+| 404 | kandydat nie ma takiego CV |
+| 502/503 (AI) | |
+
+---
+
 ### `GET /api/cvs/attributes/{cv_id}`: atrybuty CV
 
 **Dostęp:** kandydat.
@@ -683,7 +709,7 @@ Dodanie oferty to te same dwa kroki co przy CV: `/process` → `/save`. Wszystki
 **Dostęp:** pracodawca.
 **Parametry query:** `limit` (1–50, domyślnie 20), `offset` (0–10 000), opcjonalnie `status` (`draft` / `active` / `closed`).
 
-Od najnowszych, także oferty zaplanowane, wygasłe i zamknięte. Wygasła oferta ma nadal status `active`, a `is_visible` mówi, czy kandydaci widzą ją teraz (firma musi być zatwierdzona). Pozycje nie mają opisu, formularza ani atrybutów, te zwraca [`GET /api/employer/offers/attributes/{offer_id}`](#get-apiemployeroffersattributesoffer_id-własna-oferta-z-atrybutami).
+Od najnowszych, także oferty zaplanowane, wygasłe i zamknięte. Wygasła oferta ma nadal status `active`, a `is_visible` mówi, czy kandydaci widzą ją teraz (firma musi być zatwierdzona). `is_visible` nie uwzględnia [stanu zapisu w module AI](#get-apiemployerofferssave-statusoffer_id-stan-zapisu-oferty). Pozycje nie mają opisu, formularza ani atrybutów, te zwraca [`GET /api/employer/offers/attributes/{offer_id}`](#get-apiemployeroffersattributesoffer_id-własna-oferta-z-atrybutami).
 
 **Odpowiedź `200`:** `EmployerOfferListResponse`
 
@@ -806,6 +832,32 @@ Pozostałe dane (tytuł, widełki, daty…) są brane ze szkicu. Oferta od razu 
 | 422 | niepoprawne atrybuty; dane szkicu przestały być poprawne, np. `expires_at` już minęło (`Offer draft is no longer valid: …`) |
 | 502/503 (AI) | |
 | 503 | Redis niedostępny |
+
+---
+
+### `GET /api/employer/offers/save-status/{offer_id}`: stan zapisu oferty
+
+**Dostęp:** pracodawca.
+
+Moduł AI zapisuje rekord w tle po `/save`. To nie to samo co `status` oferty (`active`, `closed`): dopóki `save_status` nie jest `saved`, oferty nie ma w wyszukiwarce ani w dopasowaniach. Odpytywać po `/save` co 2–3 s, aż `save_status` będzie równy `saved` albo `failed`; po minucie rzadziej, bo przy awarii ponawianie trwa do kilkunastu minut, a zbyt częste żądania wyczerpują [limit](#limity-żądań).
+
+**Odpowiedź `200`:** `SaveStatusResponse`
+
+```json
+{ "id": "…", "save_status": "processing" }
+```
+
+| `save_status` | Znaczenie |
+|---|---|
+| `queued` | czeka w kolejce, także na ponowną próbę |
+| `processing` | właśnie jest zapisywane |
+| `saved` | zapisane; dopasowania mogą się jeszcze liczyć |
+| `failed` | zapis przepadł, trzeba usunąć rekord i dodać go od nowa |
+
+| Kod | Kiedy |
+|---|---|
+| 404 | brak firmy albo takiej oferty w firmie |
+| 502/503 (AI) | |
 
 ---
 
